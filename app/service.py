@@ -1,0 +1,169 @@
+"""Poll loop: searches -> scrape -> dedup -> variant median -> LLM -> Telegram.
+
+First poll of a search only *seeds* the market sample (no judging, no
+alarms). Later polls judge only genuinely new listings that pass the
+deterministic prefilter. Run: `python -m app.service --once|--loop|--eval N`
+"""
+import argparse
+import asyncio
+import json
+import os
+import random
+import time
+from pathlib import Path
+
+import yaml
+
+from .parser import Listing
+from .scoring import JudgeError, is_alarm, judge_listing, match_variant, prefilter
+from .scraper import BlockedError, fetch_search_page_sync
+from .settings import SettingsStore
+from .storage import Store
+
+BASE = Path(__file__).resolve().parent.parent
+
+
+def load_searches(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return data.get("searches", []) if isinstance(data, dict) else data
+
+
+def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
+                           variant: str | None) -> dict:
+    """Full pipeline for ONE new listing. Returns outcome dict."""
+    variants = json.loads(search_row["variants_json"] or "[]")
+    exclude = json.loads(search_row["exclude_json"] or "[]")
+    threshold = float(search_row["discount_threshold"])
+    median, n = store.variant_median(search_row["id"], variant, exclude_ad_id=listing.ad_id)
+
+    passed, discount, reason = prefilter(
+        price_eur=listing.price_eur, title=listing.title, median_eur=median,
+        sample_n=n, exclude_keywords=exclude, discount_threshold=threshold)
+    if not passed:
+        store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
+                          median_eur=median, discount_pct=discount, score=None,
+                          verdict={"prefilter": reason})
+        return {"outcome": "rejected", "reason": reason, "discount": discount, "median": median}
+
+    cfg = SettingsStore().get_all()  # UI settings win over .env
+    try:
+        verdict = judge_listing(
+            title=listing.title, description=listing.description,
+            price_eur=listing.price_eur, median_eur=median, discount_pct=discount,
+            image_url=listing.image_url,
+            model=cfg["openrouter_model"] or None,
+            api_key=cfg["openrouter_api_key"] or None)
+    except JudgeError as e:
+        store.set_verdict(search_row["id"], listing.ad_id, status="seen",
+                          median_eur=median, discount_pct=discount, score=None,
+                          verdict={"judge_error": str(e)})
+        return {"outcome": "judge_error", "reason": str(e), "discount": discount, "median": median}
+
+    from .notify import send_telegram
+    alarm = is_alarm(verdict=verdict, discount_pct=discount, discount_threshold=threshold)
+    notified = False
+    if alarm and not os.environ.get("DEALRADAR_EVAL_NO_NOTIFY"):
+        notified = send_telegram(
+            title=listing.title, url=listing.url, price_eur=listing.price_eur,
+            median_eur=median, discount_pct=discount, verdict=verdict,
+            location=listing.location, image_url=listing.image_url,
+            token=cfg["telegram_bot_token"] or None,
+            chat_id=cfg["telegram_chat_id"] or None)
+    store.set_verdict(search_row["id"], listing.ad_id,
+                      status="alarmed" if alarm else "judged",
+                      median_eur=median, discount_pct=discount,
+                      score=verdict["score"], verdict=verdict, notified=notified)
+    return {"outcome": "alarmed" if alarm else "judged", "verdict": verdict,
+            "discount": discount, "median": median, "notified": notified}
+
+
+def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
+    variants = json.loads(search_row["variants_json"] or "[]")
+    listings = fetch_search_page_sync(search_row["url"], profile_dir)
+    seeding = not search_row["seeded"]
+    new_count = judged = alarms = 0
+    for listing in listings:
+        if not listing.ad_id:
+            continue
+        variant = match_variant(listing.title, variants)
+        is_new = store.record_listing(search_row["id"], listing, variant)
+        if not is_new:
+            continue
+        new_count += 1
+        if seeding:
+            store.set_verdict(search_row["id"], listing.ad_id, status="seeded",
+                              median_eur=None, discount_pct=None, score=None, verdict=None)
+            continue
+        outcome = judge_and_maybe_notify(store, search_row, listing, variant)
+        judged += 1
+        alarms += 1 if outcome["outcome"] == "alarmed" else 0
+        time.sleep(random.uniform(1.0, 2.5))  # politeness between LLM/notify steps
+    store.mark_polled(search_row["id"], seeded=seeding)
+    return {"search": search_row["name"], "fetched": len(listings),
+            "new": new_count, "judged": judged, "alarms": alarms, "seeding": seeding}
+
+
+def run_once(store: Store, searches_cfg: list[dict], profile_dir: str | None) -> list[dict]:
+    # searches.yaml only seeds an EMPTY database — afterwards the Web-UI is
+    # the source of truth, so UI edits are never overwritten by the file.
+    if searches_cfg and not store.searches(enabled_only=False):
+        for cfg in searches_cfg:
+            store.upsert_search(cfg)
+    results = []
+    for row in store.searches(enabled_only=True):
+        try:
+            results.append(poll_search(store, row, profile_dir))
+        except BlockedError as e:
+            results.append({"search": row["name"], "error": f"blocked: {e}"})
+        except Exception as e:  # noqa: BLE001 - one bad search must not kill the loop
+            results.append({"search": row["name"], "error": str(e)})
+        time.sleep(random.uniform(3.0, 6.0))  # sequential, jittered — never concurrent
+    return results
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="KleinanzeigenDealRadar service")
+    ap.add_argument("--once", action="store_true", help="one poll cycle over all searches")
+    ap.add_argument("--loop", action="store_true", help="poll forever (min interval across searches)")
+    ap.add_argument("--eval", type=int, metavar="N", help="judge N unjudged candidates, print verdicts, no notify")
+    args = ap.parse_args()
+
+    db_path = os.environ.get("DEALRADAR_DB", str(BASE / "data" / "dealradar.db"))
+    searches_path = Path(os.environ.get("DEALRADAR_SEARCHES", str(BASE / "config" / "searches.yaml")))
+    profile_dir = os.environ.get("DEALRADAR_PROFILE_DIR") or str(BASE / "data" / "browser-profile")
+    store = Store(db_path)
+    searches_cfg = load_searches(searches_path)
+
+    if args.eval:
+        os.environ["DEALRADAR_EVAL_NO_NOTIFY"] = "1"
+        rows = store.unjudged_candidates(limit=args.eval)
+        for r in rows:
+            fake = Listing(ad_id=r["ad_id"], title=r["title"], url=r["url"],
+                           price_text=None, price_eur=r["price_eur"],
+                           negotiable=bool(r["negotiable"]), location=r["location"],
+                           posted_hint=None, description=r["description"],
+                           image_url=r["image_url"])
+            srow = next(s for s in store.searches(enabled_only=False) if s["id"] == r["search_id"])
+            # eval never notifies: temporarily break telegram config check via is_alarm path guard
+            out = judge_and_maybe_notify(store, srow, fake, r["variant"])
+            print(json.dumps({"ad_id": r["ad_id"], "title": r["title"],
+                              "price": r["price_eur"], **out}, ensure_ascii=False, default=str))
+        return 0
+
+    if args.loop:
+        while True:
+            results = run_once(store, searches_cfg, profile_dir)
+            print(json.dumps(results, ensure_ascii=False, default=str), flush=True)
+            sleep_s = 600  # fixed 10 min floor matches search poll_minutes default
+            print(f"next poll in ~{sleep_s}s", flush=True)
+            time.sleep(sleep_s)
+    else:
+        results = run_once(store, searches_cfg, profile_dir)
+        print(json.dumps(results, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

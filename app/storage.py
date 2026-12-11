@@ -1,0 +1,206 @@
+"""SQLite storage: searches, listings (dedup by ad_id), price observations."""
+import json
+import sqlite3
+import statistics
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .parser import Listing
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                url TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                variants_json TEXT NOT NULL DEFAULT '[]',
+                exclude_json TEXT NOT NULL DEFAULT '[]',
+                discount_threshold REAL NOT NULL DEFAULT 0.25,
+                poll_minutes INTEGER NOT NULL DEFAULT 10,
+                seeded INTEGER NOT NULL DEFAULT 0,
+                last_poll TEXT
+            );
+            CREATE TABLE IF NOT EXISTS listings (
+                search_id INTEGER NOT NULL,
+                ad_id TEXT NOT NULL,
+                title TEXT, url TEXT, price_eur REAL, negotiable INTEGER,
+                location TEXT, image_url TEXT, description TEXT,
+                variant TEXT, status TEXT NOT NULL DEFAULT 'seen',
+                median_eur REAL, discount_pct REAL, score INTEGER,
+                verdict_json TEXT, notified INTEGER NOT NULL DEFAULT 0,
+                feedback TEXT,
+                first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+                PRIMARY KEY (search_id, ad_id)
+            );
+            CREATE TABLE IF NOT EXISTS observations (
+                search_id INTEGER NOT NULL, ad_id TEXT NOT NULL,
+                price_eur REAL, seen_at TEXT NOT NULL
+            );
+            """
+        )
+        self.db.commit()
+
+    # -- searches ---------------------------------------------------------
+    def upsert_search(self, cfg: dict) -> int:
+        self.db.execute(
+            """INSERT INTO searches (name,url,enabled,variants_json,exclude_json,
+                   discount_threshold,poll_minutes)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(name) DO UPDATE SET url=excluded.url,
+                   enabled=excluded.enabled, variants_json=excluded.variants_json,
+                   exclude_json=excluded.exclude_json,
+                   discount_threshold=excluded.discount_threshold,
+                   poll_minutes=excluded.poll_minutes""",
+            (
+                cfg["name"], cfg["url"], 1 if cfg.get("enabled", True) else 0,
+                json.dumps(cfg.get("variants", []), ensure_ascii=False),
+                json.dumps(cfg.get("exclude_keywords", []), ensure_ascii=False),
+                float(cfg.get("discount_threshold", 0.25)),
+                int(cfg.get("poll_minutes", 10)),
+            ),
+        )
+        self.db.commit()
+        row = self.db.execute("SELECT id FROM searches WHERE name=?", (cfg["name"],)).fetchone()
+        return int(row["id"])
+
+    def searches(self, enabled_only: bool = True) -> list[sqlite3.Row]:
+        q = "SELECT * FROM searches" + (" WHERE enabled=1" if enabled_only else "") + " ORDER BY id"
+        return list(self.db.execute(q))
+
+    def get_search(self, search_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM searches WHERE id=?", (search_id,)).fetchone()
+
+    def set_search_enabled(self, search_id: int, enabled: bool) -> None:
+        self.db.execute("UPDATE searches SET enabled=? WHERE id=?", (1 if enabled else 0, search_id))
+        self.db.commit()
+
+    def delete_search(self, search_id: int) -> None:
+        self.db.execute("DELETE FROM searches WHERE id=?", (search_id,))
+        self.db.execute("DELETE FROM listings WHERE search_id=?", (search_id,))
+        self.db.execute("DELETE FROM observations WHERE search_id=?", (search_id,))
+        self.db.commit()
+
+    def mark_polled(self, search_id: int, seeded: bool) -> None:
+        self.db.execute(
+            "UPDATE searches SET last_poll=?, seeded=seeded OR ? WHERE id=?",
+            (_now(), 1 if seeded else 0, search_id),
+        )
+        self.db.commit()
+
+    # -- listings ---------------------------------------------------------
+    def record_listing(self, search_id: int, l: Listing, variant: str | None) -> bool:
+        """Returns True if this ad_id is new for this search (dedup key)."""
+        row = self.db.execute(
+            "SELECT price_eur FROM listings WHERE search_id=? AND ad_id=?",
+            (search_id, l.ad_id),
+        ).fetchone()
+        now = _now()
+        if row is None:
+            self.db.execute(
+                """INSERT INTO listings (search_id,ad_id,title,url,price_eur,negotiable,
+                       location,image_url,description,variant,first_seen,last_seen)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (search_id, l.ad_id, l.title, l.url, l.price_eur,
+                 1 if l.negotiable else 0, l.location, l.image_url,
+                 l.description, variant, now, now),
+            )
+            is_new = True
+        else:
+            self.db.execute(
+                """UPDATE listings SET title=?,price_eur=?,negotiable=?,location=?,
+                       image_url=?,description=?,variant=?,last_seen=?
+                   WHERE search_id=? AND ad_id=?""",
+                (l.title, l.price_eur, 1 if l.negotiable else 0, l.location,
+                 l.image_url, l.description, variant, now, search_id, l.ad_id),
+            )
+            is_new = False
+        if l.price_eur is not None and (row is None or row["price_eur"] != l.price_eur):
+            self.db.execute(
+                "INSERT INTO observations (search_id,ad_id,price_eur,seen_at) VALUES (?,?,?,?)",
+                (search_id, l.ad_id, l.price_eur, now),
+            )
+        self.db.commit()
+        return is_new
+
+    def variant_median(self, search_id: int, variant: str | None,
+                       days: int = 30, exclude_ad_id: str | None = None) -> tuple[float | None, int]:
+        """Median of latest known prices of distinct ads of this variant.
+
+        variant=None -> conservative fallback used for listings whose variant
+        could not be determined: the *cheapest* variant median (so an
+        unlabelled expensive-model listing never looks like a fake deal).
+        """
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        def query(var_clause: str, params: tuple):
+            sql = (f"SELECT price_eur FROM listings WHERE search_id=? AND price_eur IS NOT NULL "
+                   f"AND first_seen >= ? {var_clause} AND ad_id IS NOT ?")
+            vals = [r["price_eur"] for r in self.db.execute(sql, (search_id, since, *params, exclude_ad_id))]
+            return vals
+
+        if variant:
+            vals = query("AND variant=?", (variant,))
+            return (statistics.median(vals), len(vals)) if vals else (None, 0)
+        # unknown variant: cheapest variant median with >=3 samples
+        medians = []
+        for r in self.db.execute(
+            "SELECT DISTINCT variant FROM listings WHERE search_id=? AND variant IS NOT NULL", (search_id,)
+        ):
+            v = query("AND variant=?", (r["variant"],))
+            if len(v) >= 3:
+                medians.append(statistics.median(v))
+        return (min(medians), len(medians)) if medians else (None, 0)
+
+    def set_verdict(self, search_id: int, ad_id: str, *, status: str,
+                    median_eur: float | None, discount_pct: float | None,
+                    score: int | None, verdict: dict | None, notified: bool = False) -> None:
+        self.db.execute(
+            """UPDATE listings SET status=?,median_eur=?,discount_pct=?,score=?,
+                   verdict_json=?,notified=notified OR ? WHERE search_id=? AND ad_id=?""",
+            (status, median_eur, discount_pct, score,
+             json.dumps(verdict, ensure_ascii=False) if verdict else None,
+             1 if notified else 0, search_id, ad_id),
+        )
+        self.db.commit()
+
+    def recent(self, limit: int = 100) -> list[sqlite3.Row]:
+        return list(self.db.execute(
+            """SELECT l.*, s.name AS search_name FROM listings l
+               JOIN searches s ON s.id=l.search_id
+               ORDER BY l.first_seen DESC LIMIT ?""", (limit,)))
+
+    def unjudged_candidates(self, limit: int = 30) -> list[sqlite3.Row]:
+        return list(self.db.execute(
+            """SELECT l.*, s.name AS search_name FROM listings l
+               JOIN searches s ON s.id=l.search_id
+               WHERE l.status='seen' ORDER BY l.first_seen DESC LIMIT ?""", (limit,)))
+
+    def set_feedback(self, search_id: int, ad_id: str, feedback: str) -> None:
+        self.db.execute("UPDATE listings SET feedback=? WHERE search_id=? AND ad_id=?",
+                        (feedback, search_id, ad_id))
+        self.db.commit()
+
+    def stats(self) -> dict:
+        def count(sql):
+            return int(self.db.execute(sql).fetchone()[0])
+        return {
+            "searches": count("SELECT COUNT(*) FROM searches"),
+            "listings": count("SELECT COUNT(*) FROM listings"),
+            "judged": count("SELECT COUNT(*) FROM listings WHERE status IN ('judged','alarmed','rejected')"),
+            "alarmed": count("SELECT COUNT(*) FROM listings WHERE notified=1"),
+            "feedback": count("SELECT COUNT(*) FROM listings WHERE feedback IS NOT NULL"),
+        }

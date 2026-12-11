@@ -1,0 +1,371 @@
+"""Web-UI (local/LAN, no login — home service).
+
+Everything is entered here: API keys/model, Telegram, and all search jobs
+(with per-variant keywords). Secrets are stored server-side only
+(data/settings.json, 0600) and never sent back to the browser in full.
+"""
+import html
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from .notify import _post as _telegram_post
+from .settings import SettingsStore
+from .storage import Store
+
+BASE = Path(__file__).resolve().parent.parent
+DB_PATH = os.environ.get("DEALRADAR_DB", str(BASE / "data" / "dealradar.db"))
+store = Store(DB_PATH)
+app = FastAPI(title="KleinanzeigenDealRadar")
+
+BADGES = {"alarmed": "🚨 Deal-Alarm", "judged": "🤖 KI-geprüft", "rejected": "— kein Deal",
+          "seeded": "🌱 Markt-Sample", "seen": "🔎 neu"}
+_polling: set[int] = set()
+_poll_lock = threading.Lock()
+
+
+def _settings() -> SettingsStore:
+    return SettingsStore()  # re-reads DEALRADAR_SETTINGS env each call
+
+
+def parse_variants_text(text: str) -> list[dict]:
+    """UI format, one variant per line:  name: keyword1, keyword2, …"""
+    variants = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        kws = [k.strip() for k in rest.split(",") if k.strip()]
+        if name.strip() and kws:
+            variants.append({"name": name.strip(), "keywords": kws})
+    return variants
+
+
+def variants_to_text(variants: list[dict]) -> str:
+    return "\n".join(f"{v.get('name', '')}: {', '.join(v.get('keywords', []))}" for v in variants)
+
+
+def _search_public(row) -> dict:
+    return {
+        "id": row["id"], "name": row["name"], "url": row["url"],
+        "enabled": bool(row["enabled"]),
+        "variants": json.loads(row["variants_json"] or "[]"),
+        "exclude_keywords": json.loads(row["exclude_json"] or "[]"),
+        "discount_threshold": row["discount_threshold"],
+        "poll_minutes": row["poll_minutes"],
+        "seeded": bool(row["seeded"]), "last_poll": row["last_poll"],
+    }
+
+
+def _verdict_text(row) -> str:
+    try:
+        v = json.loads(row["verdict_json"] or "{}")
+    except ValueError:
+        return ""
+    if v.get("prefilter"):
+        return v["prefilter"]
+    bits = []
+    if row["score"] is not None:
+        bits.append(f"Score {row['score']}")
+    for r in (v.get("reasons") or [])[:2]:
+        bits.append(str(r))
+    return " · ".join(bits)
+
+
+# --------------------------------------------------------------- listings
+@app.get("/api/listings")
+def api_listings(limit: int = 100):
+    return [{k: r[k] for k in r.keys()} for r in store.recent(limit=limit)]
+
+
+@app.get("/api/stats")
+def api_stats():
+    return store.stats()
+
+
+@app.post("/api/feedback")
+async def api_feedback(req: Request):
+    body = await req.json()
+    store.set_feedback(int(body["search_id"]), str(body["ad_id"]), str(body.get("feedback", "")))
+    return {"ok": True}
+
+
+# --------------------------------------------------------------- searches
+@app.get("/api/searches")
+def api_searches():
+    return [_search_public(r) for r in store.searches(enabled_only=False)]
+
+
+@app.post("/api/searches")
+async def api_upsert_search(req: Request):
+    body = await req.json()
+    variants = body.get("variants")
+    if isinstance(variants, str):
+        variants = parse_variants_text(variants)
+    exclude = body.get("exclude_keywords") or []
+    if isinstance(exclude, str):
+        exclude = [k.strip() for k in exclude.replace(";", ",").split(",") if k.strip()]
+    cfg = {
+        "name": str(body.get("name", "")).strip(),
+        "url": str(body.get("url", "")).strip(),
+        "enabled": body.get("enabled", True),
+        "variants": variants or [],
+        "exclude_keywords": exclude,
+        "discount_threshold": float(body.get("discount_threshold", 0.25)),
+        "poll_minutes": int(body.get("poll_minutes", 10)),
+    }
+    if not cfg["name"] or not cfg["url"].startswith("http"):
+        return JSONResponse({"ok": False, "error": "Name und gültige URL nötig"}, status_code=400)
+    sid = store.upsert_search(cfg)
+    return {"ok": True, "id": sid, "search": _search_public(store.get_search(sid))}
+
+
+@app.post("/api/searches/{search_id}/enabled")
+async def api_toggle_search(search_id: int, req: Request):
+    body = await req.json()
+    store.set_search_enabled(search_id, bool(body.get("enabled", True)))
+    return {"ok": True}
+
+
+@app.delete("/api/searches/{search_id}")
+def api_delete_search(search_id: int):
+    store.delete_search(search_id)
+    return {"ok": True}
+
+
+def _poll_one(search_id: int) -> None:
+    from .service import poll_search  # late import: keeps API boot fast
+    with _poll_lock:
+        if search_id in _polling:
+            return
+        _polling.add(search_id)
+    try:
+        row = store.get_search(search_id)
+        if row is not None:
+            profile = os.environ.get("DEALRADAR_PROFILE_DIR") or str(BASE / "data" / "browser-profile")
+            poll_search(store, row, profile)
+    except Exception:  # noqa: BLE001 - background poll must not kill the API
+        pass
+    finally:
+        with _poll_lock:
+            _polling.discard(search_id)
+
+
+@app.post("/api/searches/{search_id}/poll-now")
+def api_poll_now(search_id: int):
+    if store.get_search(search_id) is None:
+        return JSONResponse({"ok": False, "error": "Suche nicht gefunden"}, status_code=404)
+    threading.Thread(target=_poll_one, args=(search_id,), daemon=True).start()
+    return {"ok": True, "started": True,
+            "hint": "Poll läuft im Hintergrund (Playwright) — Seite in ~30 s neu laden."}
+
+
+# --------------------------------------------------------------- settings
+@app.get("/api/settings")
+def api_get_settings():
+    return _settings().public()
+
+
+@app.post("/api/settings")
+async def api_update_settings(req: Request):
+    body = await req.json()
+    allowed = ("openrouter_api_key", "openrouter_model", "telegram_bot_token", "telegram_chat_id")
+    values = {k: body[k] for k in allowed if k in body}
+    clear = [c for c in (body.get("clear") or []) if c in allowed]
+    _settings().update(values, clear=clear)
+    return {"ok": True, "settings": _settings().public()}
+
+
+@app.post("/api/settings/test-telegram")
+def api_test_telegram():
+    cfg = _settings().get_all()
+    if not cfg["telegram_bot_token"] or not cfg["telegram_chat_id"]:
+        return {"ok": False, "error": "Telegram-Token/Chat-ID fehlen — erst oben speichern."}
+    ok = _telegram_post(cfg["telegram_bot_token"], "sendMessage", {
+        "chat_id": cfg["telegram_chat_id"],
+        "text": "🕵️ KleinanzeigenDealRadar: Testnachricht — Telegram ist verbunden. ✅",
+    })
+    return {"ok": ok, "error": "" if ok else "Telegram hat die Nachricht abgelehnt (Token/Chat-ID prüfen)."}
+
+
+@app.post("/api/settings/test-openrouter")
+def api_test_openrouter():
+    key = _settings().get("openrouter_api_key")
+    if not key:
+        return {"ok": False, "error": "OpenRouter-Key fehlt — erst oben speichern."}
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/auth/key",
+        headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "error": f"OpenRouter HTTP {e.code} — Key ungültig?"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    safe = {k: data.get(k) for k in ("usage", "limit", "is_free_tier", "limit_remaining") if k in data}
+    return {"ok": True, "detail": safe}
+
+
+# --------------------------------------------------------------- page
+@app.get("/", response_class=HTMLResponse)
+def index():
+    stats = store.stats()
+    rows = []
+    for r in store.recent(limit=200):
+        badge = BADGES.get(r["status"], r["status"])
+        if r["notified"]:
+            badge += " · 📲 gesendet"
+        price_str = "—" if r["price_eur"] is None else f"{r['price_eur']:.0f} €"
+        rows.append(
+            "<tr>"
+            f"<td>{html.escape(r['first_seen'][:16].replace('T', ' '))}</td>"
+            f"<td>{html.escape(r['search_name'])}</td>"
+            f"<td><a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
+            f"{html.escape((r['title'] or '')[:90])}</a><br><small>{html.escape(_verdict_text(r))}</small></td>"
+            f"<td>{price_str}</td><td>{badge}</td><td>{html.escape(r['feedback'] or '')}</td>"
+            "<td>" + "".join(
+                f"<button onclick=\"fb({r['search_id']},'{r['ad_id']}','{label}')\">{label}</button>"
+                for label in ("deal", "kein_deal", "betrug")) + "</td></tr>"
+        )
+    listings_html = "".join(rows) or '<tr><td colspan=7>Keine Inserate — lege oben eine Suche an und klicke „Jetzt pollen“.</td></tr>'
+    return HTMLResponse(f"""<!doctype html><meta charset=utf-8><title>KleinanzeigenDealRadar</title>
+<style>
+body{{font-family:system-ui,sans-serif;margin:1.2rem;max-width:1200px}}
+section{{border:1px solid #999;border-radius:8px;padding:1rem;margin:1rem 0}}
+label{{display:block;margin:.5rem 0 .15rem;font-weight:600}}
+input,textarea{{width:100%;max-width:640px;padding:.35rem}}
+button{{margin:.2rem;padding:.35rem .7rem;cursor:pointer}}
+table{{border-collapse:collapse;width:100%}} td,th{{border:1px solid #bbb;padding:.35rem;vertical-align:top}}
+.hint{{color:#555;font-size:.9em}} .ok{{color:#137333}} .err{{color:#b3261e}} pre{{white-space:pre-wrap}}
+</style>
+<h1>🕵️ KleinanzeigenDealRadar</h1>
+<p>{html.escape(str(stats))} · Alles wird hier eingetragen — keine .env nötig (außer als Fallback für systemd).</p>
+
+<section><h2>⚙️ Einstellungen (KI + Telegram)</h2>
+<div id="settings-status" class="hint">lade…</div>
+<label>OpenRouter API-Key <span class="hint">(leer lassen = behalten; wird nie im Klartext angezeigt)</span></label>
+<input id="s-key" type="password" autocomplete="off" placeholder="sk-or-…">
+<label>OpenRouter-Modell</label>
+<input id="s-model">
+<label>Telegram Bot-Token <span class="hint">(von @BotFather)</span></label>
+<input id="s-tg-token" type="password" autocomplete="off" placeholder="123456:ABC-DEF…">
+<label>Telegram Chat-ID <span class="hint">(deine ID, z. B. via @userinfobot)</span></label>
+<input id="s-tg-chat">
+<p>
+<button onclick="saveSettings()">💾 Einstellungen speichern</button>
+<button onclick="testTelegram()">📲 Telegram testen</button>
+<button onclick="testOpenRouter()">🔑 OpenRouter-Key testen</button>
+<button onclick="clearSecrets()">🔑 Keys löschen</button>
+</p><pre id="settings-result"></pre></section>
+
+<section><h2>🔍 Suchaufträge</h2>
+<label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
+<label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
+<label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
+<label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
+<label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
+<label>Modell-Varianten — eine Zeile je Variante: <code>name: keyword1, keyword2</code></label>
+<textarea id="q-variants" rows="4" placeholder="ally-x: ally x, xbox ally x&#10;z1: z1"></textarea>
+<p class="hint">Varianten oben = spezifischste zuerst. Inserate ohne Varianten-Treffer werden gegen den billigsten Varianten-Median geprüft.</p>
+<button onclick="saveSearch()">➕ Suchauftrag speichern</button>
+<div id="search-list" style="margin-top:1rem">lade…</div>
+</section>
+
+<section><h2>📋 Inserate & KI-Urteile</h2>
+<table><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr>
+{listings_html}</table></section>
+
+<script>
+async function fb(searchId, adId, label) {{
+  await fetch('/api/feedback', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+    body: JSON.stringify({{search_id: searchId, ad_id: adId, feedback: label}})}});
+  location.reload();
+}}
+function showSettings(s) {{
+  document.getElementById('settings-status').innerHTML =
+    'OpenRouter-Key: ' + (s.openrouter_api_key.configured ? '✅ gesetzt ' + s.openrouter_api_key.hint : '❌ fehlt') +
+    ' · Telegram: ' + (s.telegram_bot_token.configured ? '✅ ' + s.telegram_bot_token.hint : '❌ fehlt') +
+    ' · Quelle: ' + s.source;
+  document.getElementById('s-model').value = s.openrouter_model || '';
+  document.getElementById('s-tg-chat').value = s.telegram_chat_id || '';
+  document.getElementById('s-key').placeholder = s.openrouter_api_key.configured ? 'Behalten (' + s.openrouter_api_key.hint + ')' : 'sk-or-…';
+  document.getElementById('s-tg-token').placeholder = s.telegram_bot_token.configured ? 'Behalten (' + s.telegram_bot_token.hint + ')' : 'Token von @BotFather';
+}}
+async function loadSettings() {{ showSettings(await (await fetch('/api/settings')).json()); }}
+async function saveSettings(extra) {{
+  const body = {{openrouter_model: document.getElementById('s-model').value,
+    telegram_chat_id: document.getElementById('s-tg-chat').value,
+    openrouter_api_key: document.getElementById('s-key').value,
+    telegram_bot_token: document.getElementById('s-tg-token').value, ...(extra || {{}})}};
+  const r = await (await fetch('/api/settings', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}})).json();
+  document.getElementById('s-key').value = ''; document.getElementById('s-tg-token').value = '';
+  showSettings(r.settings);
+  document.getElementById('settings-result').textContent = 'Gespeichert.';
+}}
+async function clearSecrets() {{ saveSettings({{clear: ['openrouter_api_key','telegram_bot_token']}}); }}
+async function testTelegram() {{
+  const r = await (await fetch('/api/settings/test-telegram', {{method:'POST'}})).json();
+  document.getElementById('settings-result').textContent = r.ok ? '✅ Telegram-Testnachricht gesendet.' : '❌ ' + r.error;
+}}
+async function testOpenRouter() {{
+  const r = await (await fetch('/api/settings/test-openrouter', {{method:'POST'}})).json();
+  document.getElementById('settings-result').textContent = r.ok ? '✅ Key gültig: ' + JSON.stringify(r.detail) : '❌ ' + r.error;
+}}
+async function loadSearches() {{
+  const list = await (await fetch('/api/searches')).json();
+  document.getElementById('search-list').innerHTML = list.length ? list.map(s =>
+    '<div style="border-top:1px solid #ccc;padding:.5rem 0"><b>' + escapeHtml(s.name) + '</b> ' +
+    (s.enabled ? '🟢 aktiv' : '⚪ pausiert') + ' · ' + escapeHtml(s.url) +
+    '<br><small>Variants: ' + escapeHtml((s.variants||[]).map(v=>v.name).join(', ') || '—') +
+    ' · Schwelle −' + Math.round(s.discount_threshold*100) + '% · alle ' + s.poll_minutes + ' min · ' +
+    (s.seeded ? 'Markt geseedet' : 'noch nicht geseedet') + ' · letzter Poll: ' + (s.last_poll || '—') + '</small><br>' +
+    '<button onclick="toggleSearch(' + s.id + ',' + (!s.enabled) + ')">' + (s.enabled ? '⏸ Pausieren' : '▶ Aktivieren') + '</button> ' +
+    '<button onclick="pollNow(' + s.id + ')">▶ Jetzt pollen</button> ' +
+    '<button onclick="editSearch(' + s.id + ')">✏️ Bearbeiten</button> ' +
+    '<button onclick="deleteSearch(' + s.id + ')">🗑 Löschen</button></div>').join('')
+    : '<p class="hint">Noch keine Suchaufträge — oben eintragen und speichern.</p>';
+  window._searches = list;
+}}
+function escapeHtml(x) {{ const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }}
+async function saveSearch() {{
+  const body = {{name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
+    poll_minutes: document.getElementById('q-poll').value,
+    discount_threshold: (document.getElementById('q-discount').value || 25) / 100,
+    exclude_keywords: document.getElementById('q-exclude').value,
+    variants: document.getElementById('q-variants').value}};
+  const r = await (await fetch('/api/searches', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}})).json();
+  if (!r.ok) {{ alert(r.error || 'Fehler'); return; }}
+  loadSearches();
+}}
+function editSearch(id) {{
+  const s = window._searches.find(x => x.id === id); if (!s) return;
+  document.getElementById('q-name').value = s.name;
+  document.getElementById('q-url').value = s.url;
+  document.getElementById('q-poll').value = s.poll_minutes;
+  document.getElementById('q-discount').value = Math.round(s.discount_threshold * 100);
+  document.getElementById('q-exclude').value = (s.exclude_keywords||[]).join(', ');
+  document.getElementById('q-variants').value = (s.variants||[]).map(v => v.name + ': ' + (v.keywords||[]).join(', ')).join('\\n');
+  window.scrollTo({{top: 0, behavior: 'smooth'}});
+}}
+async function toggleSearch(id, enabled) {{
+  await fetch('/api/searches/' + id + '/enabled', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{enabled}}) }});
+  loadSearches();
+}}
+async function deleteSearch(id) {{
+  if (!confirm('Suche inkl. ihrer Inserate löschen?')) return;
+  await fetch('/api/searches/' + id, {{method:'DELETE'}}); loadSearches();
+}}
+async function pollNow(id) {{
+  const r = await (await fetch('/api/searches/' + id + '/poll-now', {{method:'POST'}})).json();
+  alert(r.hint || 'gestartet'); setTimeout(() => location.reload(), 35000);
+}}
+loadSettings(); loadSearches();
+</script>""")

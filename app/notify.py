@@ -1,0 +1,53 @@
+"""Telegram notification — sent ONLY for confirmed good deals (is_alarm)."""
+import html
+import json
+import os
+import urllib.parse
+import urllib.request
+
+
+def _post(token: str, method: str, fields: dict) -> bool:
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = urllib.parse.urlencode(fields).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
+            return json.loads(r.read().decode()).get("ok", False)
+    except Exception:  # noqa: BLE001 - notify must never crash the poll loop
+        return False
+
+
+def format_caption(*, title, url, price_eur, median_eur, discount_pct,
+                   verdict: dict, location: str | None) -> str:
+    esc = html.escape
+    lines = [
+        f"🕵️ <b>{esc(title[:110])}</b>",
+        f"💶 <b>{price_eur:.0f} €</b> · Marktmedian {median_eur:.0f} € "
+        f"(−{discount_pct:.0%}) · Score {verdict.get('score', '?')}/100",
+    ]
+    if location:
+        lines.append(f"📍 {esc(location)}")
+    for reason in (verdict.get("reasons") or [])[:3]:
+        lines.append(f"• {esc(reason)}")
+    if verdict.get("condition_notes"):
+        lines.append(f"🧾 {esc(verdict['condition_notes'][:160])}")
+    lines.append(f'<a href="{esc(url)}">Inserat öffnen →</a>')
+    return "\n".join(lines)[:1000]
+
+
+def send_telegram(*, title, url, price_eur, median_eur, discount_pct, verdict,
+                  location=None, image_url=None,
+                  token: str | None = None, chat_id: str | None = None) -> bool:
+    token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")
+    if not token or not chat_id:
+        return False
+    caption = format_caption(title=title, url=url, price_eur=price_eur,
+                             median_eur=median_eur, discount_pct=discount_pct,
+                             verdict=verdict, location=location)
+    if image_url and _post(token, "sendPhoto",
+                           {"chat_id": chat_id, "photo": image_url,
+                            "caption": caption, "parse_mode": "HTML"}):
+        return True
+    return _post(token, "sendMessage",
+                 {"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
+                  "disable_web_page_preview": "false"})

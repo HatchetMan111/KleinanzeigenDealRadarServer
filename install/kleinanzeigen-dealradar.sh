@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  🕵️ KleinanzeigenDealRadar – One-Click-Installer (Proxmox VE)
+#
+#  Überwacht Kleinanzeigen-Suchaufträge, vergleicht neue Inserate mit dem
+#  Marktmedian vergleichbarer Inserate (pro Modellvariante), lässt nur
+#  Kandidaten von einem LLM (OpenRouter) beurteilen und alarmiert per
+#  Telegram NUR bei wirklich guten Deals.
+#
+#  Installation (auf dem Proxmox-Host als root, aus einem Repo-Checkout):
+#    bash install/kleinanzeigen-dealradar.sh --id 250
+#
+#  Optionen: --id <ctid> --memory <MB> --cores <n> --disk <GB> --storage <id>
+#  Danach im CT: Keys in /opt/kleinanzeigen-dealradar/.env und Suchen in
+#  config/searches.yaml eintragen (Vorlagen liegen bereit).
+#
+#  Hinweis: Web-UI (:8796) ohne Login — nur im LAN betreiben.
+#  Kleinanzeigen-AGB verbieten automatisierten Zugriff; Betrieb ist
+#  maßvoller privater Gebrauch auf eigenes Risiko (s. README).
+# =============================================================================
+set -Eeuo pipefail
+
+if [ -f /run/systemd/container ] || grep -q "container=lxc" /proc/1/environ 2>/dev/null; then
+    echo "✗ FEHLER: Dieser Installer muss AUF DEM PROXMOX-HOST laufen, NICHT im Container!" >&2
+    exit 1
+fi
+
+APP_PORT=8796
+CT_ID=""; CT_MEMORY=2048; CT_CORES=2; CT_DISK=10; CT_STORAGE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --id) CT_ID="$2"; shift 2;;
+    --memory) CT_MEMORY="$2"; shift 2;;
+    --cores) CT_CORES="$2"; shift 2;;
+    --disk) CT_DISK="$2"; shift 2;;
+    --storage) CT_STORAGE="$2"; shift 2;;
+    *) echo "Unbekannte Option: $1" >&2; exit 1;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(dirname "$SCRIPT_DIR")"
+[ -f "$SRC_DIR/app/service.py" ] || { echo "✗ Repo-Dateien nicht gefunden relativ zu: $SCRIPT_DIR" >&2; exit 1; }
+
+if [ -z "$CT_ID" ]; then
+  CT_ID="$(pct list | awk 'NR>1 {print $1}' | sort -n | tail -1)"
+  CT_ID=$((CT_ID + 1))
+fi
+[ -z "$CT_STORAGE" ] && CT_STORAGE="local-lvm"
+pvesm status "$CT_STORAGE" >/dev/null 2>&1 || CT_STORAGE="local"
+
+echo "ℹ Erstelle LXC $CT_ID (RAM ${CT_MEMORY}M, ${CT_CORES} Cores, ${CT_DISK}G auf $CT_STORAGE)"
+
+TEMPLATE="$(pveam list local 2>/dev/null | awk '/debian-13-standard/{print $2}' | tail -1)"
+if [ -z "$TEMPLATE" ]; then
+  pveam download local debian-13-standard_amd64.tar.zst || pveam download local debian-12-standard_amd64.tar.zst
+  TEMPLATE="$(pveam list local 2>/dev/null | awk '/debian-.*standard/{print $2}' | tail -1)"
+fi
+[ -n "$TEMPLATE" ] || { echo "✗ Kein Debian-Template gefunden" >&2; exit 1; }
+
+pct create "$CT_ID" "$TEMPLATE" \
+  --hostname kleinanzeigen-dealradar \
+  --cores "$CT_CORES" --memory "$CT_MEMORY" --swap 512 \
+  --rootfs "${CT_STORAGE}:${CT_DISK}" \
+  --net0 name=eth0,bridge=vmbr0,ip=dhcp \
+  --unprivileged 1 --tags "dealradar"
+
+STAGE="$(mktemp -d)"
+tar -czf "$STAGE/app.tar.gz" -C "$SRC_DIR" \
+  --exclude=.venv --exclude=data --exclude=spike/spike_out --exclude=.pytest_cache \
+  --exclude=.env --exclude=config/searches.yaml .
+pct push "$CT_ID" "$STAGE/app.tar.gz" /root/dealradar-app.tar.gz --perms 0644 >/dev/null
+pct exec "$CT_ID" -- mkdir -p /root/dealradar-src >/dev/null
+pct exec "$CT_ID" -- tar -xzf /root/dealradar-app.tar.gz -C /root/dealradar-src >/dev/null
+pct push "$CT_ID" "$SCRIPT_DIR/kleinanzeigen-dealradar-inner.sh" /root/dealradar-inner.sh --perms 0700 >/dev/null
+
+pct start "$CT_ID" || true
+pct exec "$CT_ID" -- env APP_PORT="$APP_PORT" bash /root/dealradar-inner.sh
+
+IP="$(pct exec "$CT_ID" -- hostname -I 2>/dev/null | awk '{print $1}')"
+echo ""
+echo "✓ KleinanzeigenDealRadar installiert!"
+echo "  Web-UI:  http://$IP:$APP_PORT"
+echo "  Weiter:  Keys in /opt/kleinanzeigen-dealradar/.env eintragen,"
+echo "           Suchen in config/searches.yaml pflegen, Services neu starten:"
+echo "           pct exec $CT_ID -- systemctl restart dealradar-poller"
+rm -rf "$STAGE"

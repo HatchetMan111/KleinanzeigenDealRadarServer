@@ -1,0 +1,93 @@
+"""UI/settings API tests: everything enterable via the web UI, secrets masked."""
+import os
+import tempfile
+from pathlib import Path
+
+_TMP = tempfile.mkdtemp(prefix="dealradar-test-")
+os.environ["DEALRADAR_DB"] = str(Path(_TMP) / "test.db")
+os.environ["DEALRADAR_SETTINGS"] = str(Path(_TMP) / "settings.json")
+for k in ("OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "OPENROUTER_MODEL"):
+    os.environ.pop(k, None)
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import app.main as main_module  # noqa: E402
+from app.main import parse_variants_text  # noqa: E402
+
+client = TestClient(main_module.app)
+
+
+def test_parse_variants_text():
+    v = parse_variants_text("ally-x: ally x, xbox ally x\nz1: z1\n\nbrokenline\nx: ")
+    assert v == [{"name": "ally-x", "keywords": ["ally x", "xbox ally x"]},
+                 {"name": "z1", "keywords": ["z1"]}]
+
+
+def test_settings_masked_and_persisted():
+    r = client.post("/api/settings", json={
+        "openrouter_api_key": "sk-or-v1-secret1234",
+        "openrouter_model": "google/gemini-2.5-flash-lite",
+        "telegram_bot_token": "999:ABCsecret5678",
+        "telegram_chat_id": "424242",
+    })
+    assert r.status_code == 200, r.text
+    pub = r.json()["settings"]
+    # secrets never returned in full
+    assert pub["openrouter_api_key"] == {"configured": True, "hint": "••••1234"}
+    assert pub["telegram_bot_token"]["hint"] == "••••5678"
+    assert pub["telegram_chat_id"] == "424242"
+    assert "secret" not in r.text
+
+    # empty secret fields keep the stored value
+    r2 = client.post("/api/settings", json={"openrouter_api_key": "", "telegram_bot_token": ""})
+    assert r2.json()["settings"]["openrouter_api_key"]["configured"] is True
+
+    # clear removes secrets
+    r3 = client.post("/api/settings", json={"clear": ["openrouter_api_key", "telegram_bot_token"]})
+    assert r3.json()["settings"]["openrouter_api_key"]["configured"] is False
+    assert r3.json()["settings"]["telegram_bot_token"]["configured"] is False
+
+    # settings file permissions: owner-only
+    mode = Path(_TMP, "settings.json").stat().st_mode & 0o777
+    assert mode == 0o600
+
+
+def test_search_crud_via_api():
+    r = client.post("/api/searches", json={
+        "name": "Testsuche",
+        "url": "https://www.kleinanzeigen.de/s-suche/rog-ally/k0",
+        "poll_minutes": 10,
+        "discount_threshold": 0.25,
+        "exclude_keywords": "defekt, kaputt",
+        "variants": "ally-x: ally x\nz1: z1",
+    })
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    search = r.json()["search"]
+    assert search["variants"] == [{"name": "ally-x", "keywords": ["ally x"]},
+                                   {"name": "z1", "keywords": ["z1"]}]
+    assert search["exclude_keywords"] == ["defekt", "kaputt"]
+    assert search["enabled"] is True
+
+    # toggle off/on
+    assert client.post(f"/api/searches/{sid}/enabled", json={"enabled": False}).status_code == 200
+    assert client.get("/api/searches").json()[0]["enabled"] is False
+    assert client.post(f"/api/searches/{sid}/enabled", json={"enabled": True}).status_code == 200
+
+    # validation
+    bad = client.post("/api/searches", json={"name": "", "url": ""})
+    assert bad.status_code == 400
+
+    # delete
+    assert client.delete(f"/api/searches/{sid}").status_code == 200
+    assert client.get("/api/searches").json() == []
+
+
+def test_index_page_has_all_ui_sections():
+    html = client.get("/").text
+    for marker in ("Einstellungen", "OpenRouter", "Telegram", "Suchaufträge",
+                   "Modell-Varianten", "Jetzt pollen", "Inserate"):
+        assert marker in html, marker

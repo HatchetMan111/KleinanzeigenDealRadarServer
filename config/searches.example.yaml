@@ -1,0 +1,15 @@
+# Suchaufträge. Kopieren nach searches.yaml (wird beim Start in SQLite übernommen).
+# variants: Preis-relevante Varianten — Reihenfolge wichtig, spezifischste zuerst!
+# Ein Inserat ohne Varianten-Treffer wird gegen den Median der billigsten Variante geprüft.
+searches:
+  - name: "ROG Ally (Beispiel)"
+    url: "https://www.kleinanzeigen.de/s-suche/rog-ally/k0"
+    enabled: true
+    poll_minutes: 10
+    discount_threshold: 0.25   # Alarm-Kandidat erst ab 25 % unter Varianten-Median
+    exclude_keywords: ["defekt", "kaputt", "ersatzteil", "nur hülle", "tasche"]
+    variants:
+      - name: "ally-x"
+        keywords: ["ally x", "xbox ally x", "allyx"]
+      - name: "z1"
+        keywords: ["z1"]
