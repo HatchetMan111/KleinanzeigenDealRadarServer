@@ -207,12 +207,22 @@ class Store:
         if variant:
             vals = query("AND variant=?", (variant,))
             return (statistics.median(vals), len(vals)) if vals else (None, 0)
-        # unknown variant: cheapest variant median with >=3 samples
+        # variant=None hat zwei Bedeutungen:
+        # (a) Suche OHNE Varianten definiert -> Gesamt-Median aller Preise.
+        #     (Fehlte bisher: solche Suchen bekamen nie einen Median und
+        #     wurden nie bewertet — z. B. eine freie "Pcs"-Suche.)
+        # (b) Suche MIT Varianten, Listing ohne Treffer -> konservativ der
+        #     billigste Varianten-Median (kein Fake-Deal für teure Modelle).
+        distinct = [r["variant"] for r in self.db.execute(
+            "SELECT DISTINCT variant FROM listings WHERE search_id=? AND variant IS NOT NULL",
+            (search_id,),
+        )]
+        if not distinct:
+            vals = query("", ())
+            return (statistics.median(vals), len(vals)) if vals else (None, 0)
         medians = []
-        for r in self.db.execute(
-            "SELECT DISTINCT variant FROM listings WHERE search_id=? AND variant IS NOT NULL", (search_id,)
-        ):
-            v = query("AND variant=?", (r["variant"],))
+        for var in distinct:
+            v = query("AND variant=?", (var,))
             if len(v) >= 3:
                 medians.append(statistics.median(v))
         return (min(medians), len(medians)) if medians else (None, 0)

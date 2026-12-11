@@ -68,7 +68,16 @@ Der Key wird nur lokal im CT gespeichert (`data/settings.json`, nur für den App
 
 **C) Bestehende Kleinanzeigen-Suchen übernehmen (Bulk-Import):** Suchen, die du auf kleinanzeigen.de schon gespeichert hast, musst du nicht einzeln nachbauen: Öffne jede gespeicherte Suche dort, kopiere die **URL aus der Adressleiste** (oder den App-Teilen-Link), füge alle URLs zeilenweise in das Feld **„📥 Bestehende Suchen übernehmen“** ein und klicke **Importieren**. Name wird aus der URL abgeleitet, ein Umkreis (`locationStr`+`radius` in der URL) wird automatisch als Abhol-Umkreis erkannt, Tracking-Parameter werden entfernt. **Idempotent:** Dieselbe Liste darfst du wöchentlich erneut einfügen — Duplikate werden übersprungen, nur neue Suchen werden angelegt. Ehrlich: Ein vollautomatischer Abgleich mit deinem Kleinanzeigen-Konto ist nicht möglich (keine öffentliche API für gespeicherte Suchen; eine Login-Session im CT-Browser-Profil wäre fragil und sicherheitskritisch, deshalb bewusst nicht gebaut). Der Copy-Paste-Weg ist der offiziell unterstützte — er funktioniert ohne Login und ohne Passwort-Weitergabe.
 
-**Achtung Login-Links:** Links der Form `m-suche-verwenden.html?id=…` (aus der gespeicherten-Suchen-Übersicht / E-Mail) leiten ohne Login auf die Anmeldeseite um — die eigentliche Suche steckt nur serverseitig hinter der ID. Der Import versucht, solche Links live aufzulösen (mit der CT-Browser-Session, falls eingeloggt), landet er auf der Login-Seite, wird er als **„Gespeicherte Suche #<id>“** mit Warnhinweis importiert (unterscheidbar, aber noch ohne Treffer). **So geht's richtig:** Link im Browser *eingeloggt* öffnen, auf die finale `s-suche/…`-URL warten und **diese** Adressleisten-URL importieren — Name, Umkreis usw. werden dann automatisch erkannt. Der Scraper erkennt Login-Weiterleitungen künftig und meldet „Login nötig“ statt still leer zu laufen.
+**Achtung Login-Links — so geht's richtig:** Links der Form `m-suche-verwenden.html?id=…` (aus der gespeicherten-Suchen-Übersicht / E-Mail) leiten ohne Login auf die Anmeldeseite um — die eigentliche Suche steckt nur serverseitig hinter der ID. Der Import versucht, solche Links live aufzulösen (mit der CT-Browser-Session, falls eingeloggt), landet er auf der Login-Seite, wird er als **„Gespeicherte Suche #<id>“** mit Warnhinweis importiert (unterscheidbar, aber noch ohne Treffer). Der Scraper erkennt Login-Weiterleitungen und meldet „Login nötig“ statt still leer zu laufen.
+
+Schritt-für-Schritt für gespeicherte Suchen:
+
+1. Auf kleinanzeigen.de einloggen und deine **gespeicherte Suche öffnen** (der `m-suche-verwenden`-Link genügt — nach dem Login landest du automatisch auf der Ergebnisseite).
+2. Warten, bis in der **Adressleiste** die echte URL steht (`https://www.kleinanzeigen.de/s-suche/…`).
+3. **Diese finale URL kopieren** (in der App: Teilen-Link der geöffneten Suche verwenden).
+4. In DealRadar unter **Suchaufträge → 📥 Bestehende Suchen übernehmen** einfügen → **URLs importieren**. Name, Umkreis und Modus werden aus der URL erkannt; die Karte zeigt danach die echte Suche.
+
+Warum nicht automatisch? Kleinanzeigen bietet keine API für gespeicherte Suchen, und eine Übernahme der Login-Session (Passwort/Cookies im CT) wäre fragil und sicherheitskritisch — deshalb der Copy-Paste-Weg über die finale URL, der ohne jede Zugangsdaten funktioniert.
 
 ### 4. Die zwei Modi — und wie die KI „schätzt“
 

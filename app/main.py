@@ -473,6 +473,7 @@ def _shell(title: str, active: str, content: str) -> HTMLResponse:
 def index():
     stats = store.stats()
     rows = []
+    median_cache: dict = {}  # (search_id, variant) -> (median, n), einmal pro Request
     for r in store.recent(limit=200):
         badge = BADGES.get(r["status"], r["status"])
         if r["notified"]:
@@ -495,10 +496,20 @@ def index():
             market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
         elif r["median_eur"]:
             market_str = f"Ø {r['median_eur']:.0f} € <span class='hint'>(Median)</span>"
-        elif est:
-            market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
         else:
-            market_str = "—"
+            # Live-Median aus den gesammelten Preisen — zeigt den Marktwert
+            # auch bei seeded Einträgen (noch kein gespeicherter Median).
+            key = (r["search_id"], r["variant"])
+            if key not in median_cache:
+                median_cache[key] = store.variant_median(
+                    r["search_id"], r["variant"], exclude_ad_id=None)
+            med, n_samples = median_cache[key]
+            if med and n_samples >= 3:
+                market_str = f"Ø {med:.0f} € <span class='hint'>(Median)</span>"
+            elif est:
+                market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
+            else:
+                market_str = "—"
         # Foto per Hotlink (kein Server-Download!): Browser laedt lazy direkt
         # vom Kleinanzeigen-CDN; kein extra Scrape-Verkehr durch den CT.
         thumb = ""
@@ -657,6 +668,7 @@ Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die
 
 <section><h2>📥 Bestehende Suchen übernehmen (Bulk-Import)</h2>
 <p class="hint">Hast du die Suche schon auf kleinanzeigen.de gespeichert? Kopiere ihre URL(s) von dort (Gespeicherte Suche öffnen → URL aus der Adressleiste/App-Link kopieren) und füge sie hier zeilenweise ein. Duplikate werden erkannt — du kannst dieselbe Liste auch wöchentlich erneut einfügen, angelegt wird nur Neues. Name und Umkreis (falls in der URL) werden automatisch übernommen.</p>
+<p class="hint"><b>So geht's mit gespeicherten Suchen:</b> 1) Link im Browser öffnen (eingeloggt) &nbsp; 2) warten, bis in der Adressleiste eine <code>s-suche/…</code>-URL steht &nbsp; 3) <b>diese</b> URL hier einfügen. Wichtig: <code>m-suche-verwenden.html?id=…</code>-Links sind Login-Links — ohne Login nicht auflösbar (🔒-Hinweis an der Karte, bleibt sonst leer).</p>
 <textarea id="import-text" rows="5" placeholder="https://www.kleinanzeigen.de/s-suche/fahrrad/k0?locationStr=97993&amp;radius=25&#10;https://www.kleinanzeigen.de/s-suche/rog-ally/k0"></textarea>
 <p><button id="import-btn" onclick="importUrls()">📥 URLs importieren</button></p>
 </section>

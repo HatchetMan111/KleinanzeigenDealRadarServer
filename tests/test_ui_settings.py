@@ -98,6 +98,14 @@ def test_pages_split_and_favicon_and_theme():
         price_text="100 €", price_eur=100.0, negotiable=False,
         location="97993 Creglingen", posted_hint="Heute",
         description="d", image_url="https://img.example.invalid/x.jpg"), None)
+    # Seeded Deal-Einträge ohne gespeicherten Median: Marktwert muss live
+    # aus den gesammelten Preisen kommen (100/120/140 -> Ø 120 €)
+    for i, price in enumerate([120, 140], start=2):
+        main_module.store.record_listing(sid, Listing(
+            ad_id=str(1000 + i), title=f"Rad {i}", url=f"https://example.invalid/{i}",
+            price_text=f"{price} €", price_eur=float(price), negotiable=False,
+            location="97993 Creglingen", posted_hint="Heute",
+            description="d", image_url=None), None)
     # Gratis-Eintrag mit KI-Wertschätzung für Marktwert-Spalte + "Kostenlos"-Anzeige
     fid = main_module.store.upsert_search({
         "name": "Mobil-Free", "url": "https://example.invalid/f", "mode": "free_value"})
@@ -120,7 +128,7 @@ def test_pages_split_and_favicon_and_theme():
                    'name="theme-color"',
                    # Marktwert-Spalte + Foto-Hotlink + Gratis-Anzeige
                    "Marktwert", "data-label='Marktwert'", "class='thumb'",
-                   "Kostenlos", "ca. 90 €"):
+                   "Kostenlos", "ca. 90 €", "Ø 120 €"):
         assert marker in main_html, marker
     assert "OpenRouter API-Key" not in main_html
     assert 'id="q-name"' not in main_html

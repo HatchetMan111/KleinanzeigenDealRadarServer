@@ -13,6 +13,24 @@ from app.storage import Store
 FIXTURE = Path(__file__).parent / "fixtures" / "search_page.html"
 
 
+def test_variant_median_without_variants_uses_overall_median(tmp_path):
+    """Regression: Suchen OHNE Varianten bekamen nie einen Median (None-Fallback
+    suchte nur Varianten mit >=3 Samples) -> nie bewertet, Marktwert '—'."""
+    from app.parser import Listing
+    store = Store(tmp_path / "novar.db")
+    sid = store.upsert_search({"name": "Pcs", "url": "https://example.invalid/p"})
+    for i, price in enumerate([150, 149, 100, 200, 120]):
+        store.record_listing(sid, Listing(
+            ad_id=str(i), title=f"PC {i}", url=f"https://x/{i}", price_text=f"{price} €",
+            price_eur=float(price), negotiable=False, location="97993 Creglingen",
+            posted_hint=None, description="", image_url=None), None)
+    med, n = store.variant_median(sid, None)
+    assert n == 5 and med == 149.0
+    # Mit ausgeschlossener eigener Anzeige bleibt der Median stabil
+    med2, n2 = store.variant_median(sid, None, exclude_ad_id="0")
+    assert n2 == 4 and med2 == 134.5
+
+
 def test_parser_shipping_flag_on_live_fixture():
     listings = parse_search_page(FIXTURE.read_text(encoding="utf-8"))
     assert any(l.shipping for l in listings)
