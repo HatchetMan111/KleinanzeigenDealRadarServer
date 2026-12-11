@@ -147,74 +147,138 @@ def sanitize_search_proposal(raw: dict) -> dict:
     }
 
 
-def parse_import_urls(text: str) -> list[dict]:
-    """Extract Kleinanzeigen search URLs from pasted text (bulk import).
+def _normalize_import_url(raw_url: str) -> tuple[str, dict] | None:
+    """Normalize a Kleinanzeigen URL for import/dedup.
 
-    Accepts the URLs users copy from their browser/app for saved searches
-    (one per line, or buried in copied share text). Names are derived from
-    the URL slug; a locationStr+radius query becomes a local-radius search.
-    Tracking parameters are stripped — only path + locationStr/radius stay,
-    which also makes duplicate detection stable across re-pastes.
+    Keeps only path + locationStr/radius — plus `id` for saved-search
+    login-links (m-suche-verwenden.html?id=…), where the id IS the search.
+    Returns (clean_url, query_params) or None for foreign hosts.
     """
     import re
     from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+    parsed = urlparse(raw_url)
+    if "kleinanzeigen.de" not in parsed.netloc:
+        return None
+    qs = parse_qs(parsed.query)
+    keep_keys = ["locationStr", "radius"]
+    if "suche-verwenden" in parsed.path:
+        keep_keys.append("id")
+    keep = {k: qs[k] for k in keep_keys if k in qs}
+    clean = urlunparse(parsed._replace(
+        scheme="https", netloc="www.kleinanzeigen.de",
+        query=urlencode(keep, doseq=True), fragment=""))
+    return clean, keep
+
+
+def _draft_from_url(clean_url: str, keep: dict, parsed_path: str) -> dict:
+    import re
+    segments = [s for s in parsed_path.split("/") if s]
+    slug = ""
+    for i, seg in enumerate(segments):
+        if seg == "s-suche" and i + 1 < len(segments):
+            slug = segments[i + 1]
+            break
+        if seg.startswith("s-"):
+            slug = seg[2:]
+            break
+    saved_id = (keep.get("id") or [""])[0]
+    if slug:
+        name = slug.replace("-", " ").strip().title()
+    elif saved_id:
+        # Login-Link einer gespeicherten Suche: unterscheidbar benennen statt
+        # generischem "Importierte Suche" (sonst ununterscheidbar bei mehreren)
+        name = f"Gespeicherte Suche #{saved_id}"
+    else:
+        name = "Importierte Suche"
+    plz = (keep.get("locationStr") or [""])[0]
+    try:
+        radius = int((keep.get("radius") or ["25"])[0])
+    except ValueError:
+        radius = 25
+    is_local = bool(re.fullmatch(r"\d{5}", plz))
+    return {
+        "name": name[:60],
+        "url": clean_url,
+        "enabled": True,
+        "fulfillment": "local" if is_local else "any",
+        "home_plz": plz if is_local else "",
+        "radius_km": max(1, min(radius, 500)),
+        "_needs_resolve": "suche-verwenden" in parsed_path,
+    }
+
+
+def parse_import_urls(text: str) -> list[dict]:
+    """Extract Kleinanzeigen search URLs from pasted text (bulk import).
+
+    Accepts the URLs users copy from their browser/app for saved searches
+    (one per line, or buried in copied share text). Tracking parameters are
+    stripped — only path + locationStr/radius (and the id of saved-search
+    login-links) stay, which also makes duplicate detection stable across
+    re-pastes. Login-links get `_needs_resolve=True` so the importer can
+    try to follow them to the real search URL first.
+    """
+    import re
+    from urllib.parse import urlparse
+
     found: list[dict] = []
     seen: set[str] = set()
-    for m in re.finditer(r"https?://[^\s\"'<>)\]]+", text or ""):
+    for m in re.finditer(r"https?://[^\s\"'<>)}]+", text or ""):
         raw_url = m.group(0).rstrip(".,;")
-        parsed = urlparse(raw_url)
-        if "kleinanzeigen.de" not in parsed.netloc:
+        normalized = _normalize_import_url(raw_url)
+        if not normalized:
             continue
-        qs = parse_qs(parsed.query)
-        keep = {k: qs[k] for k in ("locationStr", "radius") if k in qs}
-        clean = urlunparse(parsed._replace(
-            scheme="https", netloc="www.kleinanzeigen.de",
-            query=urlencode(keep, doseq=True), fragment=""))
+        clean, keep = normalized
         if clean in seen:
             continue
         seen.add(clean)
-
-        segments = [s for s in parsed.path.split("/") if s]
-        slug = ""
-        for i, seg in enumerate(segments):
-            if seg == "s-suche" and i + 1 < len(segments):
-                slug = segments[i + 1]
-                break
-            if seg.startswith("s-") and seg not in ("s-suche",):
-                slug = seg[2:]
-                break
-        name = slug.replace("-", " ").strip().title() or "Importierte Suche"
-        plz = (keep.get("locationStr") or [""])[0]
-        try:
-            radius = int((keep.get("radius") or ["25"])[0])
-        except ValueError:
-            radius = 25
-        is_local = bool(re.fullmatch(r"\d{5}", plz))
-        found.append({
-            "name": name[:60],
-            "url": clean,
-            "enabled": True,
-            "fulfillment": "local" if is_local else "any",
-            "home_plz": plz if is_local else "",
-            "radius_km": max(1, min(radius, 500)),
-        })
+        found.append(_draft_from_url(clean, keep, urlparse(clean).path))
     return found
 
 
-def import_search_urls(store: Store, text: str) -> dict:
+def import_search_urls(store: Store, text: str, resolver=None) -> dict:
     """Create searches from pasted URLs; duplicates (by URL) are skipped,
-    so re-pasting the same list weekly only adds what's actually new."""
+    so re-pasting the same list weekly only adds what's actually new.
+
+    resolver(url)->final_url (optional, e.g. scraper.resolve_redirect_sync
+    with the poller profile): for saved-search login-links the final URL is
+    used when it lands on a real search page; when it lands on the login
+    page (no session), the link is imported as-is with a warning and a
+    distinguishable name ("Gespeicherte Suche #<id>").
+    """
+    from .scraper import is_login_url
+
     existing = {r["url"] for r in store.searches(enabled_only=False)}
-    created, skipped = [], []
+    created, skipped, warnings = [], [], []
     for draft in parse_import_urls(text):
+        needs_resolve = draft.pop("_needs_resolve", False)
+        if needs_resolve and resolver is not None:
+            try:
+                final = resolver(draft["url"])
+            except Exception:  # noqa: BLE001 - resolver is best-effort
+                final = None
+            if final and not is_login_url(final):
+                normalized = _normalize_import_url(final)
+                if normalized:
+                    clean, keep = normalized
+                    from urllib.parse import urlparse as _up
+                    resolved = _draft_from_url(clean, keep, _up(clean).path)
+                    resolved.pop("_needs_resolve", None)
+                    if not resolved["name"].startswith("Gespeicherte Suche"):
+                        draft = resolved
+                    elif draft["url"] not in existing:
+                        pass  # unresolved: keep id-link + distinct name below
+                else:
+                    warnings.append(draft["name"])
+            else:
+                warnings.append(draft["name"])
         if draft["url"] in existing:
             skipped.append(draft["name"])
             continue
         sid = store.upsert_search(draft)
         created.append({"id": sid, "name": draft["name"], "url": draft["url"]})
         existing.add(draft["url"])
-    return {"created": created, "skipped": skipped}
+    return {"created": created, "skipped": skipped, "warnings": warnings}
 
 
 def propose_search_from_text(text: str, settings: dict) -> dict:

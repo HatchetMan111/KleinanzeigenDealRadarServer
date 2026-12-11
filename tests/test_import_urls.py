@@ -61,3 +61,40 @@ def test_import_endpoint_and_ui():
 
     html = client.get("/suchauftraege").text
     assert 'id="import-text"' in html and "importieren" in html
+
+
+VERWEN = "https://www.kleinanzeigen.de/m-suche-verwenden.html?id=784010813"
+
+
+def test_parse_saved_search_login_link_keeps_id_and_distinct_name():
+    drafts = parse_import_urls(VERWEN + "\nhttps://www.kleinanzeigen.de/m-suche-verwenden.html?id=999")
+    assert len(drafts) == 2
+    assert drafts[0]["url"] == VERWEN  # id bleibt erhalten (war der Bug)
+    assert drafts[0]["name"] == "Gespeicherte Suche #784010813"
+    assert drafts[0]["_needs_resolve"] is True
+    assert drafts[1]["name"] == "Gespeicherte Suche #999"  # unterscheidbar
+
+
+def test_import_resolves_login_link_to_real_search(tmp_path):
+    store = Store(tmp_path / "r.db")
+    def fake_resolver(url):
+        assert url == VERWEN
+        return ("https://www.kleinanzeigen.de/s-suche/fahrrad/k0"
+                "?locationStr=97993&radius=30&utm_source=x")
+    res = import_search_urls(store, VERWEN, resolver=fake_resolver)
+    assert res["warnings"] == [] and len(res["created"]) == 1
+    row = store.searches(enabled_only=False)[0]
+    assert row["name"] == "Fahrrad"
+    assert row["fulfillment"] == "local" and row["home_plz"] == "97993"
+    assert "utm_source" not in row["url"]
+
+
+def test_import_login_link_without_session_warns_and_keeps_id(tmp_path):
+    store = Store(tmp_path / "r2.db")
+    def login_resolver(url):
+        return "https://www.kleinanzeigen.de/m-einloggen-sso.html?targetUrl=x"
+    res = import_search_urls(store, VERWEN, resolver=login_resolver)
+    assert res["warnings"] == ["Gespeicherte Suche #784010813"]
+    row = store.searches(enabled_only=False)[0]
+    assert row["name"] == "Gespeicherte Suche #784010813"
+    assert row["url"] == VERWEN

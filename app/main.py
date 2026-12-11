@@ -177,8 +177,17 @@ async def api_import_searches(req: Request):
     saved searches on kleinanzeigen.de). Idempotent: re-pasting the same
     list later only creates what's new (weekly sync substitute)."""
     body = await req.json()
+    import asyncio
+    from .scraper import resolve_redirect_sync
     from .service import import_search_urls
-    result = import_search_urls(store, str(body.get("text", "") or ""))
+    text = str(body.get("text", "") or "")
+    profile = os.environ.get("DEALRADAR_PROFILE_DIR") or str(BASE / "data" / "browser-profile")
+    # Resolver läuft im Thread (Playwright-Start dauert Sekunden) und folgt
+    # gespeicherten-Suchen-Links bis zur echten Such-URL, falls die
+    # Browser-Session eingeloggt ist; ohne Login bleibt der ID-Link stehen.
+    result = await asyncio.to_thread(
+        import_search_urls, store, text,
+        lambda u: resolve_redirect_sync(u, profile))
     return {"ok": True, **result}
 
 
@@ -699,6 +708,7 @@ async function loadSearches(highlightId) {
     '<b style="font-size:1.05em">' + escapeHtml(s.name) + '</b> ' +
     (s.enabled ? '🟢 aktiv' : '⚪ pausiert') +
     '<br><span class="hint">🔗 <a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener">' + escapeHtml(s.url) + '</a></span>' +
+    (s.url.includes('suche-verwenden') ? '<br>🔒 <b>Login-Link</b> (gespeicherte Suche): Zum Aktivieren im Browser öffnen (eingeloggt), dann die finale URL aus der Adressleiste hier importieren — ohne Login bleibt diese Suche leer.' : '') +
     '<br>' + (s.mode === 'free_value'
       ? '🎁 <b>Nur Kostenloses</b> — Alarm ab Wert ca. <b>' + (s.min_value_eur ?? 40) + ' €</b>'
         + ((s.value_hints||[]).length ? ' · Wert-Hinweise: <i>' + escapeHtml(s.value_hints.join(', ')) + '</i>' : '')
@@ -758,6 +768,7 @@ async function importUrls() {
     if (!r.ok) { showSearchResult(false, '❌ <b>Import fehlgeschlagen:</b> ' + escapeHtml(r.error || 'Fehler')); return; }
     const createdNames = (r.created || []).map(c => '„' + escapeHtml(c.name) + '“').join(', ');
     showSearchResult(true, '✅ <b>Import fertig:</b> ' +
+      ((r.warnings && r.warnings.length) ? '<br>⚠️ ' + r.warnings.length + ' Login-Link(s) ohne Session nicht auflösbar (' + escapeHtml(r.warnings.join(', ')) + ') — bitte finale URL aus dem Browser (eingeloggt geöffnet) importieren.' : '') +
       (r.created.length ? '<b>' + r.created.length + ' neu angelegt</b>' + (createdNames ? ' (' + createdNames + ')' : '') : '<b>keine neue Suche</b>') +
       (r.skipped.length ? ' · ' + r.skipped.length + ' Duplikat(e) übersprungen: ' + escapeHtml(r.skipped.join(', ')) : '') +
       (r.created.length || r.skipped.length ? '' : '<br><span class="hint">Keine gültige kleinanzeigen.de-URL gefunden — prüfe die eingefügten Links.</span>'));
