@@ -178,7 +178,8 @@ def judge_listing(*, title, description, price_eur, median_eur, discount_pct,
     return _parse_verdict(raw)
 
 
-def _parse_verdict(raw: str) -> dict:
+def _extract_json_object(raw: str) -> dict:
+    """Robust JSON-object extraction from an LLM reply (fences/prose tolerant)."""
     text = (raw or "").strip()
     if text.startswith("```"):
         text = text.strip("`").strip()
@@ -191,6 +192,11 @@ def _parse_verdict(raw: str) -> dict:
         if start == -1 or end == -1:
             raise JudgeError(f"kein JSON in LLM-Antwort: {raw[:300]!r}")
         d = json.loads(text[start:end + 1])
+    return d if isinstance(d, dict) else {}
+
+
+def _parse_verdict(raw: str) -> dict:
+    d = _extract_json_object(raw)
     raw_value = d.get("estimated_value_eur", 0)
     try:
         s = str(raw_value).replace("€", "").replace(" ", "").strip()
@@ -209,6 +215,38 @@ def _parse_verdict(raw: str) -> dict:
         "scam_flags": [str(x)[:120] for x in (d.get("scam_flags") or [])][:8],
         "reasons": [str(x)[:200] for x in (d.get("reasons") or [])][:5],
     }
+
+
+def propose_search(text: str, *, model: str | None = None,
+                   api_key: str | None = None) -> dict:
+    """Turn a plain-language wish into a structured search-job proposal.
+
+    The caller sanitizes/builds the Kleinanzeigen URL — the LLM only
+    supplies the semantics (keywords, mode, fulfillment, variants…).
+    """
+    model = model or os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+    api_key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
+    if not api_key:
+        raise JudgeError("OPENROUTER_API_KEY fehlt — erst in den Einstellungen eintragen")
+    system = (
+        "Du verwandelst einen Wunsch in eigenen Worten in einen strukturierten "
+        "Kleinanzeigen-Suchauftrag. Antworte AUSSCHLIESSLICH mit JSON in exakt "
+        "diesem Schema: {\"name\":\"kurzer deutscher Name\",\"keywords\":\"1-3 Suchwörter, "
+        "klein, durch Leerzeichen getrennt, z. B. 'rog ally'\",\"mode\":\"deal\"|\"free_value\","
+        "\"min_value_eur\":40,\"fulfillment\":\"any\"|\"shipping\"|\"local\","
+        "\"home_plz\":\"\",\"radius_km\":25,\"exclude_keywords\":[\"...\"],"
+        "\"variants\":[{\"name\":\"...\",\"keywords\":[\"...\"]}],\"discount_threshold\":0.25,"
+        "\"poll_minutes\":10}. Regeln: mode nur 'free_value', wenn der Nutzer Kostenloses/"
+        "Geschenktes will, sonst 'deal'. fulfillment 'shipping', wenn Versand gewünscht ist; "
+        "'local', wenn ein Umkreis/eine PLZ genannt wird (home_plz dann 5-stellig, sonst leer). "
+        "variants nur bei klar unterscheidbaren Modellvarianten (z. B. Z1 vs. Ally X), "
+        "spezifischste zuerst. exclude_keywords aus dem Wunsch ableiten (z. B. defekt, kaputt). "
+        "discount_threshold als Anteil (0.25 = 25 %). Keine URL erfinden."
+    )
+    raw = _openrouter_chat(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": f"Wunsch: {text[:2000]}"}], model, api_key)
+    return _extract_json_object(raw)
 
 
 def has_hard_scam(verdict: dict) -> bool:

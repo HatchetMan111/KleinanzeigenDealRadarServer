@@ -185,6 +185,31 @@ def api_poll_now(search_id: int):
             "hint": "Poll läuft im Hintergrund (Playwright) — Seite in ~30 s neu laden."}
 
 
+@app.post("/api/search-orders/from-text")
+async def api_search_from_text(req: Request):
+    """Plain-language wish -> search job. The configured LLM proposes the
+    fields; service.sanitize_search_proposal builds/validates everything
+    (URL construction stays deterministic code, never the LLM)."""
+    body = await req.json()
+    text = str(body.get("text", "") or "").strip()
+    if not text:
+        return JSONResponse({"ok": False, "error": "Bitte erst beschreiben, was gesucht wird."}, status_code=400)
+    from .scoring import JudgeError
+    from .service import propose_search_from_text
+    settings = _settings().get_all()
+    if not settings.get("openrouter_api_key"):
+        return JSONResponse({"ok": False, "error": "KI nicht konfiguriert: OpenRouter-Key erst unter Einstellungen eintragen."}, status_code=400)
+    try:
+        proposal = propose_search_from_text(text, settings)
+    except JudgeError as e:
+        return JSONResponse({"ok": False, "error": f"KI konnte keinen Suchauftrag daraus machen: {e}"}, status_code=502)
+    if body.get("create", True):
+        sid = store.upsert_search(proposal)
+        return {"ok": True, "created": True, "id": sid,
+                "search": _search_public(store.get_search(sid)), "proposal": proposal}
+    return {"ok": True, "created": False, "proposal": proposal}
+
+
 # --------------------------------------------------------------- settings
 @app.get("/api/settings")
 def api_get_settings():
@@ -289,6 +314,7 @@ td,th{border:1px solid var(--border);padding:.35rem;vertical-align:top}
 .chips{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
 .chip{background:var(--card);border:1px solid var(--border);border-radius:999px;padding:.3rem .8rem}
 .chip b{color:var(--accent)}
+.flash-card{outline:3px solid var(--accent);outline-offset:2px}
 .chip-linear{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:.1rem .45rem;font-size:.92em}
 pre{white-space:pre-wrap}
 td{overflow-wrap:anywhere}
@@ -477,6 +503,14 @@ def searches_page():
 <p class="hint">Hier siehst du, was gesucht wird — und kannst Suchen anlegen, bearbeiten, pausieren, sofort pollen oder löschen.
 Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die Treffer auf der <a href="/">Hauptseite</a>.</p>
 
+<div id="search-result"></div>
+
+<section><h2>🤖 Suchauftrag in eigenen Worten beschreiben</h2>
+<p class="hint">Einfach sagen, was du suchst — die bereits eingerichtete KI (Einstellungen) legt den Suchauftrag daraus direkt an:</p>
+<textarea id="ai-text" rows="3" placeholder="z. B.: Ich suche ein E-Bike in der Nähe von Creglingen, nur mit Versand, nichts Defektes — oder: verschenkte Möbel über 40 € zum Abholen"></textarea>
+<p><button id="ai-btn" onclick="createFromText()">✨ Von KI anlegen lassen</button></p>
+</section>
+
 <section><h2>➕ Neuer Suchauftrag / bearbeiten</h2>
 <label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
 <label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
@@ -512,7 +546,7 @@ Zum Bearbeiten unten auf „✏️ Bearbeiten“ klicken — die Werte landen hi
 
 <script>
 function escapeHtml(x) { const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }
-async function loadSearches() {
+async function loadSearches(highlightId) {
   const list = await (await fetch('/api/searches')).json();
   window._searches = list;
   document.getElementById('search-list').innerHTML = list.length ? list.map(s => {
@@ -520,7 +554,7 @@ async function loadSearches() {
       ? s.variants.map(v => '<span class="chip-linear">' + escapeHtml(v.name) + ': <i>' + escapeHtml((v.keywords||[]).join(', ')) + '</i></span>').join(' ')
       : '<span class="hint">keine Varianten (ein Median für alles)</span>';
     const exclude = (s.exclude_keywords||[]).length ? escapeHtml(s.exclude_keywords.join(', ')) : '—';
-    return '<div style="border:1px solid var(--border);border-radius:8px;padding:.8rem;margin:.6rem 0;background:var(--input)">' +
+    return '<div id="search-card-' + s.id + '" style="border:1px solid var(--border);border-radius:8px;padding:.8rem;margin:.6rem 0;background:var(--input)">' +
     '<b style="font-size:1.05em">' + escapeHtml(s.name) + '</b> ' +
     (s.enabled ? '🟢 aktiv' : '⚪ pausiert') +
     '<br><span class="hint">🔗 <a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener">' + escapeHtml(s.url) + '</a></span>' +
@@ -546,6 +580,15 @@ async function loadSearches() {
     '<button onclick="deleteSearch(' + s.id + ')">🗑 Löschen</button></div>';
   }).join('')
     : '<p class="hint">Noch keine Suchaufträge — oben eintragen und speichern.</p>';
+  if (highlightId) {
+    const card = document.getElementById('search-card-' + highlightId);
+    if (card) { card.classList.add('flash-card'); card.scrollIntoView({behavior:'smooth', block:'center'}); }
+  }
+}
+function showSearchResult(ok, htmlText) {
+  const el = document.getElementById('search-result');
+  el.innerHTML = '<div style="border-radius:8px;padding:.8rem 1rem;border:1px solid var(--border);margin:1rem 0;' +
+    (ok ? 'background:var(--accent-bg)' : 'background:var(--card)') + '">' + htmlText + '</div>';
 }
 async function saveSearch() {
   const body = {name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
@@ -560,8 +603,31 @@ async function saveSearch() {
     exclude_keywords: document.getElementById('q-exclude').value,
     variants: document.getElementById('q-variants').value};
   const r = await (await fetch('/api/searches', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
-  if (!r.ok) { alert(r.error || 'Fehler'); return; }
-  loadSearches();
+  if (!r.ok) { showSearchResult(false, '❌ <b>Nicht gespeichert:</b> ' + escapeHtml(r.error || 'Fehler')); return; }
+  showSearchResult(true, '✅ <b>Suchauftrag gespeichert:</b> „' + escapeHtml(body.name) + '“ — unten in der Liste markiert. Mit „▶ Jetzt pollen“ gleich die ersten Treffer holen.');
+  await loadSearches(r.id);
+}
+async function createFromText() {
+  const btn = document.getElementById('ai-btn');
+  const text = document.getElementById('ai-text').value;
+  if (!text.trim()) { showSearchResult(false, '❌ Bitte erst beschreiben, was du suchst.'); return; }
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '🤖 KI denkt nach …';
+  try {
+    const r = await (await fetch('/api/search-orders/from-text', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: text, create: true})})).json();
+    if (!r.ok) { showSearchResult(false, '❌ <b>Nicht angelegt:</b> ' + escapeHtml(r.error || 'Fehler')); return; }
+    const s = r.search;
+    showSearchResult(true, '✅ <b>Suchauftrag von der KI angelegt:</b> „' + escapeHtml(s.name) + '“<br><small>🔗 ' + escapeHtml(s.url) + '<br>' +
+      (s.mode === 'free_value' ? '🎁 Nur Kostenloses ab ca. ' + (s.min_value_eur ?? 40) + ' € Wert' : '🎯 Deal-Modus (−' + Math.round(s.discount_threshold*100) + '% unter Marktmedian)') +
+      ' · ' + (s.fulfillment === 'shipping' ? '📦 Nur Versand' : s.fulfillment === 'local' ? '📍 Umkreis ' + s.radius_km + ' km um ' + escapeHtml(s.home_plz) : '🌍 Überall') +
+      ((s.variants||[]).length ? '<br>🏷️ Varianten: ' + escapeHtml(s.variants.map(v => v.name).join(', ')) : '') +
+      '<br>Unten markiert — bei Bedarf dort „✏️ Bearbeiten“ oder „▶ Jetzt pollen“.');
+    document.getElementById('ai-text').value = '';
+    await loadSearches(r.id);
+  } catch (e) {
+    showSearchResult(false, '❌ Netzwerkfehler beim KI-Aufruf: ' + escapeHtml(String(e)));
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
 }
 function editSearch(id) {
   const s = window._searches.find(x => x.id === id); if (!s) return;

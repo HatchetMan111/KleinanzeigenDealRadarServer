@@ -65,6 +65,80 @@ def ensure_native_searches(store: Store) -> bool:
     return True
 
 
+def slugify_keywords(keywords: str) -> str:
+    """'ROG Ally X!' -> 'rog-ally-x' (Kleinanzeigen-Such-Slug aus Freitext)."""
+    import re
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(keywords or ""))
+    text = text.encode("ascii", "ignore").decode()
+    parts = re.findall(r"[a-z0-9]+", text.lower())
+    return "-".join(parts)[:80]
+
+
+def sanitize_search_proposal(raw: dict) -> dict:
+    """LLM-Vorschlag -> gültige cfg für Store.upsert_search (deterministisch).
+
+    Die URL baut ausschließlich dieser Code aus den Keywords; alle
+    Zahlen-/Enum-Werte werden geklemmt, ungültige PLZ verworfen.
+    """
+    import re
+    keywords = str(raw.get("keywords") or "").strip()
+    slug = slugify_keywords(keywords)
+    if not slug:
+        raise JudgeError("Aus dem Text ließen sich keine Suchbegriffe ableiten")
+    mode = raw.get("mode") if raw.get("mode") in ("deal", "free_value") else "deal"
+    fulfillment = raw.get("fulfillment") if raw.get("fulfillment") in ("any", "shipping", "local") else "any"
+    plz = str(raw.get("home_plz") or "").strip()
+    if fulfillment == "local" and not re.fullmatch(r"\d{5}", plz):
+        fulfillment, plz = "any", ""
+    try:
+        radius = int(raw.get("radius_km") or 25)
+    except (TypeError, ValueError):
+        radius = 25
+    try:
+        threshold = float(raw.get("discount_threshold") or 0.25)
+    except (TypeError, ValueError):
+        threshold = 0.25
+    try:
+        poll = int(raw.get("poll_minutes") or 10)
+    except (TypeError, ValueError):
+        poll = 10
+    variants = []
+    for v in (raw.get("variants") or [])[:6]:
+        if isinstance(v, dict) and v.get("name") and v.get("keywords"):
+            variants.append({"name": str(v["name"])[:40],
+                             "keywords": [str(k)[:40] for k in v["keywords"][:8]]})
+    if mode == "free_value":
+        url = "https://www.kleinanzeigen.de/s-zu-verschenken/k0"
+    else:
+        url = f"https://www.kleinanzeigen.de/s-suche/{slug}/k0"
+    return {
+        "name": str(raw.get("name") or keywords)[:60],
+        "url": url,
+        "enabled": True,
+        "mode": mode,
+        "min_value_eur": 40.0,
+        "fulfillment": fulfillment,
+        "home_plz": plz,
+        "radius_km": max(1, min(radius, 500)),
+        "exclude_keywords": [str(k)[:40] for k in (raw.get("exclude_keywords") or [])[:10]],
+        "variants": variants,
+        "value_hints": [slug.replace("-", " ")],
+        "discount_threshold": max(0.05, min(threshold, 0.9)),
+        "poll_minutes": max(5, poll),
+    }
+
+
+def propose_search_from_text(text: str, settings: dict) -> dict:
+    """Plain-language wish -> sanitized search-job cfg (via configured LLM)."""
+    from .scoring import propose_search
+    if not (text or "").strip():
+        raise JudgeError("Bitte erst beschreiben, was gesucht wird")
+    raw = propose_search(text, model=settings.get("openrouter_model") or None,
+                         api_key=settings.get("openrouter_api_key") or None)
+    return sanitize_search_proposal(raw)
+
+
 def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
                            variant: str | None) -> dict:
     """Full pipeline for ONE new listing. Returns outcome dict."""
