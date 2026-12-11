@@ -4,23 +4,9 @@
 
 **Alles wird in der Web-UI eingetragen** — Suchaufträge (URL, Varianten, Ausschluss-Wörter, Schwelle, Poll-Intervall), OpenRouter-Key/Modell und Telegram-Token/Chat-ID. Keine `.env`-Pflege nötig (die bleibt nur systemd-Fallback). Keys werden ausschließlich lokal im `data/settings.json` (chmod 600, gitignored) gespeichert und der Browser sieht nur maskierte Hinweise (`••••1234`).
 
-## Gibt es das nicht schon als Open-Source-Projekt? (Recherche, live verifiziert 2026-12-11)
+## Warum Eigenbau?
 
-**Nein — kein reifes OSS-Projekt deckt die volle Kette ab** (Suche überwachen → Marktpreis-Modell → KI-Urteil → Alarm nur bei guten Deals). Es existieren nur Teilstücke:
-
-| Projekt | Sterne / Stand | Was es kann | Was fehlt |
-|---|---|---|---|
-| [DanielWTE/ebay-kleinanzeigen-api](https://github.com/DanielWTE/ebay-kleinanzeigen-api) | 265★, MIT, gepusht 2026-11-08 | Playwright/FastAPI: Suchen & Inserate als API (aktiv gepflegt) | Keine Jobs, kein Alarm, keine Bewertung — nur Daten-Eingang |
-| [TheDR-lul/klein-sniper](https://github.com/TheDR-lul/klein-sniper) | 9★, CC BY-NC, 2025-10 | Rust: scrapt Suchen, Ø-Preis/Abweichung je Modell, Telegram-Alarm unter Schwelle | Keine KI (nur %-Schwelle), klein/ungetestet |
-| [metimol/Keigen](https://github.com/metimol/Keigen) | 7★, MIT, 2026-09 | Telegram-Bot, mobile API, Google-GenAI: Query-Expansion + semantisches Filtern, Monitoring-Jobs | KI filtert *Relevanz*, kein Marktpreis-/Deal-Score; schwergewichtig (Redis/LangChain) |
-| [luisKisters/kleinscoutr](https://github.com/luisKisters/kleinscoutr) | 8★, 2026-10 | Python-stdlib: Sweep → harte Filter → Punkte-Score (Zustand/Fotos/Verkäufer) → Markdown-Report | Kein Dauer-Alarm, keine KI, kein Marktmedian |
-| [IvanSytnik/dealradar](https://github.com/IvanSytnik/dealradar) | 1★, view-only, 2026-11 | Konzeptuell am nächsten: Telegram, **pro-Modell-Mediane**, Regeln→KI, nur gute Deals | Lizenz „view-only" (kein Fork erlaubt), winzig, TS/AWS |
-| [jonasehrlich/ek-scraper](https://github.com/jonasehrlich/ek-scraper) | 24★, MIT, 2026-12 | Suchen-Scraper mit Benachrichtigung (Pushover/ntfy/E-Mail) | Kein Telegram, keine Bewertung/Marktlogik |
-| Kommerziell: kleinanzeigen.de „Gespeicherte Suche", Apify-Actor, idealo-Preisalarm | — | Alarm auf *jeden* Treffer bzw. Neuware-Preise | Nicht OSS, keine Gebraucht-Marktbewertung |
-
-Nur am Rande: Der in einer ersten (offline erstellten) Recherche genannte `second666/KleinanzeigenBot` existiert live nicht (404) — ersetzt durch die obigen, verifizierten Treffer. Monid-Discovery und Treg-Katalog wurden ebenfalls geprüft: **kein Kleinanzeigen-Endpunkt** (nur eBay/Craigslist/Facebook Marketplace).
-
-**Der harte Kern, den niemand fertig liefert:** ein Marktpreis-Modell für gebrauchte Einzelstücke. Genau das baut dieses Projekt selbst (Median über beobachtete, vergleichbare Inserate — pro Variante).
+Bei der Recherche (Dezember 2026) gab es kein Open-Source-Projekt, das die volle Kette abdeckt — Suche überwachen → Marktpreis-Modell → KI-Urteil → Alarm nur bei guten Deals. Vorhandene Projekte liefern nur Teilstücke (reiner Scraper-/Daten-Eingang ohne Bewertung, oder Alarm auf jeden Treffer ohne Marktlogik). Der fehlende Kern ist ein **Marktpreis-Modell für gebrauchte Einzelstücke** — genau das baut dieses Projekt selbst: Median über beobachtete, vergleichbare Inserate, pro Modellvariante.
 
 ## So funktioniert es
 
@@ -73,4 +59,11 @@ Erstellt einen Debian-LXC, installiert App + Playwright-Chromium und zwei system
 - ⏳ Live-Eval: OpenRouter-Key + Telegram in der UI eintragen, Test-Buttons drücken, `--eval 30` gegen Handlabels laufen lassen.
 - ⏳ Echter Proxmox-Lauf + Reboot-Test (Installer ist `bash -n`-geprüft, aber noch nicht auf einem Host gefahren).
 - ⏳ 48–72h-Polling-Stabilität gegen DataDome im Dauerbetrieb beobachten.
-- ⏳ GitHub (dieses Repo): Push nach `HatchetMan111/KleinanzeigenDealRadarServer`.
+- ✅ GitHub: gepusht nach `HatchetMan111/KleinanzeigenDealRadarServer`.
+
+## Rechtliches & Lizenz
+
+- **Lizenz:** MIT (siehe `LICENSE`) — eigener Code, von Grund auf selbst implementiert. Es wurde **kein Code aus anderen Projekten übernommen** (die Recherche oben diente nur der Einordnung, welche Teilstücke es schon gibt); genutzte Bibliotheken stehen unter ihren eigenen Lizenzen (u. a. Playwright, FastAPI, BeautifulSoup — alle permissiv).
+- **Markennamen** (Kleinanzeigen, Telegram, OpenRouter u. a.) gehören ihren jeweiligen Eigentümern und werden nur beschreibend verwendet; keine Verbindung zu diesen Anbietern.
+- **Nutzung auf eigenes Risiko:** Der Abruf von kleinanzeigen.de-Seiten kann gegen deren AGB verstoßen (s. Hinweis oben) — Frequenz bewusst niedrig halten, keine Schutzmechanismen im großen Stil umgehen, keine Verkäufer automatisiert anschreiben. Für Sperren/Konsequenzen ist der Betreiber selbst verantwortlich.
+- Keine Garantie für Richtigkeit der Deal-Urteile — KI-Einschätzungen und Mediane sind Entscheidungshilfen, keine Kaufberatung.
