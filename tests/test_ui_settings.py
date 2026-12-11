@@ -91,7 +91,10 @@ def test_pages_split_and_favicon_and_theme():
     main_html = client.get("/").text
     # Hauptseite: nur Inserate + Nav, KEINE Formulare (nicht erschlagen)
     for marker in ("Inserate", "Hauptseite", "Einstellungen", "theme-toggle",
-                   'rel="icon"', "/favicon.svg", "data-theme", "dealradar-theme"):
+                   'rel="icon"', "/favicon.svg", "data-theme", "dealradar-theme",
+                   # Mobil: Karten-Tabelle statt breiter Tabelle
+                   'class="listings"', "data-label='Preis'", "@media (max-width:760px)",
+                   'name="theme-color"'):
         assert marker in main_html, marker
     assert "OpenRouter API-Key" not in main_html
     assert 'id="q-name"' not in main_html

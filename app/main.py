@@ -277,7 +277,7 @@ header .spacer{flex:1}
 main{max-width:1200px;margin:0 auto;padding:1rem 1.2rem 2rem}
 section{border:1px solid var(--border);border-radius:8px;padding:1rem;margin:1rem 0;background:var(--card)}
 label{display:block;margin:.5rem 0 .15rem;font-weight:600}
-input,textarea,select{width:100%;max-width:640px;padding:.4rem;border:1px solid var(--border);
+input,textarea,select{width:100%;max-width:640px;padding:.4rem;font-size:1rem;border:1px solid var(--border);
   border-radius:6px;background:var(--input);color:var(--fg)}
 button{margin:.2rem;padding:.4rem .8rem;cursor:pointer;border:1px solid var(--border);
   border-radius:6px;background:var(--input);color:var(--fg)}
@@ -291,6 +291,26 @@ td,th{border:1px solid var(--border);padding:.35rem;vertical-align:top}
 .chip b{color:var(--accent)}
 .chip-linear{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:.1rem .45rem;font-size:.92em}
 pre{white-space:pre-wrap}
+td{overflow-wrap:anywhere}
+@media (max-width:760px){
+  header{padding:.6rem .8rem;gap:.6rem}
+  header .brand{font-size:1rem}
+  nav a{padding:.55rem .4rem;margin-right:.4rem;display:inline-block}
+  main{padding:.7rem .7rem 1.6rem}
+  section{padding:.8rem}
+  button{min-height:42px;padding:.55rem .9rem;font-size:1rem}
+  input,textarea,select{padding:.55rem}
+  /* Inserat-Tabelle wird zu Karten (jede Zeile ein Inserat) */
+  table.listings thead{display:none}
+  table.listings tr{display:block;border:1px solid var(--border);border-radius:10px;
+    margin:0 0 .8rem;padding:.5rem .2rem;background:var(--input)}
+  table.listings td{display:block;border:none;padding:.25rem .6rem}
+  table.listings td::before{content:attr(data-label);display:block;
+    font-size:.72rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+  table.listings td[data-label=""]::before,
+  table.listings td:not([data-label])::before{display:none}
+  table.listings td a{font-weight:600}
+}
 """
 
 _THEME_HEAD_JS = """<script>
@@ -325,6 +345,8 @@ def _shell(title: str, active: str, content: str) -> HTMLResponse:
     nav_searches = ' class="active"' if active == "searches" else ""
     return HTMLResponse(f"""<!doctype html><html lang="de"><head><meta charset=utf-8>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12151a">
 <title>{html.escape(title)} · KleinanzeigenDealRadar</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="shortcut icon" href="/favicon.ico">
@@ -352,12 +374,13 @@ def index():
         price_str = "—" if r["price_eur"] is None else f"{r['price_eur']:.0f} €"
         rows.append(
             "<tr>"
-            f"<td>{html.escape(r['first_seen'][:16].replace('T', ' '))}</td>"
-            f"<td>{html.escape(r['search_name'])}</td>"
-            f"<td><a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
+            f"<td data-label='Zeit'>{html.escape(r['first_seen'][:16].replace('T', ' '))}</td>"
+            f"<td data-label='Suche'>{html.escape(r['search_name'])}</td>"
+            f"<td data-label='Inserat'><a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
             f"{html.escape((r['title'] or '')[:90])}</a><br><small>{html.escape(_verdict_text(r))}</small></td>"
-            f"<td>{price_str}</td><td>{badge}</td><td>{html.escape(r['feedback'] or '')}</td>"
-            "<td>" + "".join(
+            f"<td data-label='Preis'>{price_str}</td><td data-label='Status'>{badge}</td>"
+            f"<td data-label='Feedback'>{html.escape(r['feedback'] or '')}</td>"
+            "<td data-label='Bewerten'>" + "".join(
                 f"<button onclick=\"fb({r['search_id']},'{r['ad_id']}','{label}')\">{label}</button>"
                 for label in ("deal", "kein_deal", "betrug")) + "</td></tr>"
         )
@@ -372,8 +395,8 @@ def index():
 </div>
 <p class="hint"><a href="/suchauftraege">Suchaufträge</a> anlegen &amp; verwalten · Keys &amp; Telegram unter <a href="/einstellungen">Einstellungen</a>.
 Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
-<section><table><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr>
-{listings_html}</table></section>
+<section><table class="listings"><thead><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr></thead>
+<tbody>{listings_html}</tbody></table></section>
 <script>
 async function fb(searchId, adId, label) {{
   await fetch('/api/feedback', {{method:'POST', headers:{{'Content-Type':'application/json'}},
