@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from .notify import _post as _telegram_post
+from .notify import api_call as _telegram_api_call
 from .settings import SettingsStore
 from .storage import Store
 
@@ -231,11 +231,43 @@ def api_test_telegram():
     cfg = _settings().get_all()
     if not cfg["telegram_bot_token"] or not cfg["telegram_chat_id"]:
         return {"ok": False, "error": "Telegram-Token/Chat-ID fehlen — erst oben speichern."}
-    ok = _telegram_post(cfg["telegram_bot_token"], "sendMessage", {
+    ok, res = _telegram_api_call(cfg["telegram_bot_token"], "sendMessage", fields={
         "chat_id": cfg["telegram_chat_id"],
         "text": "🕵️ KleinanzeigenDealRadar: Testnachricht — Telegram ist verbunden. ✅",
     })
-    return {"ok": ok, "error": "" if ok else "Telegram hat die Nachricht abgelehnt (Token/Chat-ID prüfen)."}
+    return {"ok": ok, "error": "" if ok else f"Telegram: {res}"}
+
+
+@app.post("/api/settings/discover-telegram")
+async def api_discover_telegram(req: Request):
+    """Find chat ids from recent messages to the bot (getUpdates).
+
+    Fixes the classic mistake of entering the bot's @username as chat_id:
+    Telegram needs the numeric chat id, which only appears after the user
+    has sent the bot a message (e.g. /start).
+    """
+    body = await req.json()
+    token = str(body.get("token") or "").strip() or _settings().get("telegram_bot_token")
+    if not token:
+        return JSONResponse({"ok": False, "error": "Token fehlt — erst oben eintragen."}, status_code=400)
+    ok, res = _telegram_api_call(token, "getUpdates",
+                                 params={"limit": "20", "allowed_updates": '["message","my_chat_member"]'})
+    if not ok:
+        return {"ok": False, "error": f"Telegram: {res}"}
+    chats: dict[int, dict] = {}
+    for upd in res or []:
+        if not isinstance(upd, dict):
+            continue
+        for key in ("message", "my_chat_member"):
+            chat = ((upd.get(key) or {}).get("chat") or {})
+            cid = chat.get("id")
+            if cid is not None and cid not in chats:
+                chats[cid] = {
+                    "id": cid, "type": chat.get("type"),
+                    "name": chat.get("title") or chat.get("first_name")
+                            or chat.get("username") or str(cid),
+                }
+    return {"ok": True, "chats": list(chats.values())}
 
 
 @app.post("/api/settings/test-openrouter")
@@ -447,8 +479,10 @@ def settings_page():
 <input id="s-model">
 <label>Telegram Bot-Token <span class="hint">(von @BotFather)</span></label>
 <input id="s-tg-token" type="password" autocomplete="off" placeholder="123456:ABC-DEF…">
-<label>Telegram Chat-ID <span class="hint">(deine ID, z. B. via @userinfobot)</span></label>
+<label>Telegram Chat-ID <span class="hint">(NUMERISche ID — NICHT der Bot-Name! Am einfachsten unten ermitteln: dem Bot einmal /start schicken, dann „Chat-ID ermitteln“ klicken)</span></label>
 <input id="s-tg-chat">
+<p><button type="button" onclick="discoverTelegram()">🔎 Chat-ID ermitteln</button></p>
+<div id="tg-chats"></div>
 <p>
 <button onclick="saveSettings()">💾 Einstellungen speichern</button>
 <button onclick="testTelegram()">📲 Telegram testen</button>
@@ -482,6 +516,24 @@ async function saveSettings(extra) {
   document.getElementById('settings-result').textContent = 'Gespeichert.';
 }
 async function clearSecrets() { saveSettings({clear: ['openrouter_api_key','telegram_bot_token']}); }
+async function discoverTelegram() {
+  const out = document.getElementById('tg-chats');
+  out.innerHTML = '<span class="hint">suche Chats beim Bot …</span>';
+  const token = document.getElementById('s-tg-token').value;
+  const r = await (await fetch('/api/settings/discover-telegram', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({token: token})})).json();
+  if (!r.ok) { out.innerHTML = '❌ ' + escapeHtml(r.error || 'Fehler'); return; }
+  if (!r.chats.length) {
+    out.innerHTML = '<span class="hint">⚠️ Keine Nachrichten gefunden: Öffne den Bot in Telegram, drücke <b>START</b> (oder schreib „hi“), danach hier erneut klicken.</span>';
+    return;
+  }
+  out.innerHTML = '<span class="hint">Gefunden — anklicken zum Übernehmen:</span><br>' + r.chats.map(c =>
+    '<button type="button" onclick="setChat(' + c.id + ')">📲 ' + escapeHtml(c.name) + ' (' + c.id + ') übernehmen</button>').join(' ');
+}
+function setChat(id) {
+  document.getElementById('s-tg-chat').value = String(id);
+  document.getElementById('tg-chats').innerHTML = '<span class="hint">✅ Chat-ID ' + id + ' übernommen — jetzt „Einstellungen speichern“ und „Telegram testen“ klicken.</span>';
+}
 async function testTelegram() {
   const r = await (await fetch('/api/settings/test-telegram', {method:'POST'})).json();
   document.getElementById('settings-result').textContent = r.ok ? '✅ Telegram-Testnachricht gesendet.' : '❌ ' + r.error;

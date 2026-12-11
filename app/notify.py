@@ -6,14 +6,38 @@ import urllib.parse
 import urllib.request
 
 
-def _post(token: str, method: str, fields: dict) -> bool:
+def api_call(token: str, method: str, fields: dict | None = None,
+             params: dict | None = None) -> tuple[bool, object]:
+    """Telegram Bot API call. Returns (True, result) or (False, description).
+
+    Telegram error bodies ({"ok":false,"description":"chat not found"}) are
+    surfaced instead of being swallowed — the settings test button shows
+    them, which is how wrong chat-ids/usernames are diagnosed.
+    """
     url = f"https://api.telegram.org/bot{token}/{method}"
-    data = urllib.parse.urlencode(fields).encode()
+    data = None
+    if fields is not None:
+        data = urllib.parse.urlencode(fields).encode()
+    elif params:
+        url += "?" + urllib.parse.urlencode(params)
     try:
         with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
-            return json.loads(r.read().decode()).get("ok", False)
-    except Exception:  # noqa: BLE001 - notify must never crash the poll loop
-        return False
+            body = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode())
+        except Exception:  # noqa: BLE001
+            return False, f"HTTP {e.code}"
+    except Exception as e:  # noqa: BLE001 - notify must never crash the poll loop
+        return False, str(e)
+    if body.get("ok"):
+        return True, body.get("result")
+    return False, str(body.get("description") or f"HTTP-Fehler ohne Beschreibung: {body}")
+
+
+def _post(token: str, method: str, fields: dict) -> bool:
+    ok, _ = api_call(token, method, fields=fields)
+    return ok
 
 
 def format_caption(*, title, url, price_eur, median_eur, discount_pct,

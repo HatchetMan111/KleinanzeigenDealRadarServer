@@ -129,3 +129,35 @@ def test_pages_split_and_favicon_and_theme():
     assert svg.status_code == 200 and "<svg" in svg.text
     ico = client.get("/favicon.ico")
     assert ico.status_code == 200 and "<svg" in ico.text
+
+
+def test_telegram_discover_and_error_passthrough(monkeypatch):
+    def fake_api(token, method, fields=None, params=None):
+        if method == "getUpdates":
+            return True, [
+                {"message": {"chat": {"id": 424242, "type": "private", "first_name": "Phil"}}},
+                {"message": {"chat": {"id": 424242, "type": "private", "first_name": "Phil"}}},
+                {"my_chat_member": {"chat": {"id": -100123, "type": "supergroup", "title": "Homelab"}}},
+            ]
+        if method == "sendMessage":
+            return False, "Bad Request: chat not found"
+        raise AssertionError(method)
+
+    monkeypatch.setattr(main_module, "_telegram_api_call", fake_api)
+
+    r = client.post("/api/settings/discover-telegram", json={"token": "x"})
+    assert r.status_code == 200, r.text
+    chats = r.json()["chats"]
+    assert [c["id"] for c in chats] == [424242, -100123]  # dedupliziert
+    assert chats[0]["name"] == "Phil"
+
+    # Test-Button reicht die echte Telegram-Fehlermeldung durch
+    client.post("/api/settings", json={
+        "telegram_bot_token": "x", "telegram_chat_id": "ProxmoxHermesAgentBot"})
+    r2 = client.post("/api/settings/test-telegram")
+    assert r2.json()["ok"] is False
+    assert "chat not found" in r2.json()["error"]
+
+    # UI-Hilfe vorhanden + danach Settings wieder leer räumen
+    assert "Chat-ID ermitteln" in client.get("/einstellungen").text
+    client.post("/api/settings", json={"clear": ["telegram_bot_token", "openrouter_api_key"]})
