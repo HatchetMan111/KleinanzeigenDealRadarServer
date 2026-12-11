@@ -71,12 +71,24 @@ pvesm status "$CT_STORAGE" >/dev/null 2>&1 || CT_STORAGE="local"
 
 echo "ℹ Erstelle LXC $CT_ID (RAM ${CT_MEMORY}M, ${CT_CORES} Cores, ${CT_DISK}G auf $CT_STORAGE)"
 
-TEMPLATE="$(pveam list local 2>/dev/null | awk '/debian-13-standard/{print $2}' | tail -1)"
-if [ -z "$TEMPLATE" ]; then
-  pveam download local debian-13-standard_amd64.tar.zst || pveam download local debian-12-standard_amd64.tar.zst
-  TEMPLATE="$(pveam list local 2>/dev/null | awk '/debian-.*standard/{print $2}' | tail -1)"
-fi
-[ -n "$TEMPLATE" ] || { echo "✗ Kein Debian-Template gefunden" >&2; exit 1; }
+# Template-ID aus pveam-Liste greppen (NICHT per Spaltennummer: $1=VolID, $2=Größe!)
+pick_template() {
+  local arch ref
+  arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+  ref="$(pveam list local 2>/dev/null \
+        | grep -oE "vztmpl/debian-1[23]-standard[^ ]*_${arch}\.tar\.zst" \
+        | sort -rV | head -1 || true)"
+  if [ -z "$ref" ]; then
+    echo "ℹ Kein passendes Debian-Template vorhanden – lade herunter"
+    pveam download local "debian-13-standard_${arch}.tar.zst" >/dev/null 2>&1 || true
+    ref="$(pveam list local 2>/dev/null \
+          | grep -oE "vztmpl/debian-1[23]-standard[^ ]*_${arch}\.tar\.zst" \
+          | sort -rV | head -1 || true)"
+  fi
+  [ -n "$ref" ] || { echo "✗ Kein Debian-Template gefunden (pveam download local …)" >&2; exit 1; }
+  echo "local:$ref"
+}
+TEMPLATE="$(pick_template)"
 
 pct create "$CT_ID" "$TEMPLATE" \
   --hostname kleinanzeigen-dealradar \
