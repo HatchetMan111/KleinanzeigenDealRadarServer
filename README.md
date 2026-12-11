@@ -45,12 +45,15 @@ uv pip install --python .venv/bin/python playwright beautifulsoup4 pyyaml fastap
 
 Keys nur per UI (oder als systemd-Fallback per `.env`, s. `.env.example` — UI-Werte gewinnen).
 
-## Proxmox-LXC
+## Proxmox-LXC (Einzeiler)
+
+Auf dem Proxmox-Host als root ausführen — der Installer lädt sich das Repo selbst herunter, erstellt den LXC und installiert alles darin:
 
 ```bash
-# auf dem Proxmox-Host (root), aus diesem Checkout:
-bash install/kleinanzeigen-dealradar.sh --id 250
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/KleinanzeigenDealRadarServer/main/install/kleinanzeigen-dealradar.sh)"
 ```
+
+Optionen dahinter anhängen, z. B. `--id 250 --memory 2048`. Alternativ aus einem lokalen Checkout: `bash install/kleinanzeigen-dealradar.sh --id 250`.
 
 Erstellt einen Debian-LXC, installiert App + Playwright-Chromium und zwei systemd-Services (`dealradar-api`, `dealradar-poller`). Danach die Web-UI (`http://<CT-IP>:8796`) öffnen und **alles dort eintragen** — Keys, Telegram, Suchaufträge; kein Neustart für UI-Änderungen nötig. (`config/searches.yaml`/`.env` im CT sind nur noch Erststart-Seed bzw. systemd-Fallback.)
 

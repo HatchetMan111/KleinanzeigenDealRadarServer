@@ -7,12 +7,15 @@
 #  Kandidaten von einem LLM (OpenRouter) beurteilen und alarmiert per
 #  Telegram NUR bei wirklich guten Deals.
 #
-#  Installation (auf dem Proxmox-Host als root, aus einem Repo-Checkout):
+#  Installation (auf dem Proxmox-Host als root) — EINZEILER:
+#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/KleinanzeigenDealRadarServer/main/install/kleinanzeigen-dealradar.sh)"
+#
+#  Optionen (hinter den Einzeiler hängen): --id 250 --memory 2048 --cores 2
+#  Alternativ aus einem lokalen Repo-Checkout:
 #    bash install/kleinanzeigen-dealradar.sh --id 250
 #
-#  Optionen: --id <ctid> --memory <MB> --cores <n> --disk <GB> --storage <id>
-#  Danach im CT: Keys in /opt/kleinanzeigen-dealradar/.env und Suchen in
-#  config/searches.yaml eintragen (Vorlagen liegen bereit).
+#  Danach die Web-UI des CT (:8796) öffnen und alles dort eintragen
+#  (Keys, Telegram, Suchaufträge) — keine .env-Pflege nötig.
 #
 #  Hinweis: Web-UI (:8796) ohne Login — nur im LAN betreiben.
 #  Kleinanzeigen-AGB verbieten automatisierten Zugriff; Betrieb ist
@@ -38,9 +41,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_TARBALL="https://github.com/HatchetMan111/KleinanzeigenDealRadarServer/archive/refs/heads/main.tar.gz"
+REMOTE_STAGE=""
+
+# Lokaler Checkout (install/ liegt neben app/) oder Einzeiler (per Pipe geladen)?
+SCRIPT_DIR="."
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 SRC_DIR="$(dirname "$SCRIPT_DIR")"
-[ -f "$SRC_DIR/app/service.py" ] || { echo "✗ Repo-Dateien nicht gefunden relativ zu: $SCRIPT_DIR" >&2; exit 1; }
+if [ ! -f "$SRC_DIR/app/service.py" ]; then
+  echo "ℹ Kein lokaler Checkout erkannt (Einzeiler-Modus) — lade Repo herunter: $REPO_TARBALL"
+  REMOTE_STAGE="$(mktemp -d)"
+  wget -qO "$REMOTE_STAGE/repo.tar.gz" "$REPO_TARBALL" \
+    || curl -fsSL -o "$REMOTE_STAGE/repo.tar.gz" "$REPO_TARBALL"
+  tar -xzf "$REMOTE_STAGE/repo.tar.gz" -C "$REMOTE_STAGE"
+  SRC_DIR="$REMOTE_STAGE/KleinanzeigenDealRadarServer-main"
+fi
+[ -f "$SRC_DIR/app/service.py" ] || { echo "✗ Repo-Dateien nicht gefunden (SRC_DIR=$SRC_DIR)" >&2; exit 1; }
+INNER_PATH="$SRC_DIR/install/kleinanzeigen-dealradar-inner.sh"
+[ -f "$INNER_PATH" ] || { echo "✗ Inner-Installer fehlt: $INNER_PATH" >&2; exit 1; }
 
 if [ -z "$CT_ID" ]; then
   CT_ID="$(pct list | awk 'NR>1 {print $1}' | sort -n | tail -1)"
@@ -67,12 +87,12 @@ pct create "$CT_ID" "$TEMPLATE" \
 
 STAGE="$(mktemp -d)"
 tar -czf "$STAGE/app.tar.gz" -C "$SRC_DIR" \
-  --exclude=.venv --exclude=data --exclude=spike/spike_out --exclude=.pytest_cache \
+  --exclude=.venv --exclude=.git --exclude=data --exclude=spike/spike_out --exclude=.pytest_cache \
   --exclude=.env --exclude=config/searches.yaml .
 pct push "$CT_ID" "$STAGE/app.tar.gz" /root/dealradar-app.tar.gz --perms 0644 >/dev/null
 pct exec "$CT_ID" -- mkdir -p /root/dealradar-src >/dev/null
 pct exec "$CT_ID" -- tar -xzf /root/dealradar-app.tar.gz -C /root/dealradar-src >/dev/null
-pct push "$CT_ID" "$SCRIPT_DIR/kleinanzeigen-dealradar-inner.sh" /root/dealradar-inner.sh --perms 0700 >/dev/null
+pct push "$CT_ID" "$INNER_PATH" /root/dealradar-inner.sh --perms 0700 >/dev/null
 
 pct start "$CT_ID" || true
 pct exec "$CT_ID" -- env APP_PORT="$APP_PORT" bash /root/dealradar-inner.sh
@@ -81,7 +101,7 @@ IP="$(pct exec "$CT_ID" -- hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "✓ KleinanzeigenDealRadar installiert!"
 echo "  Web-UI:  http://$IP:$APP_PORT"
-echo "  Weiter:  Keys in /opt/kleinanzeigen-dealradar/.env eintragen,"
-echo "           Suchen in config/searches.yaml pflegen, Services neu starten:"
-echo "           pct exec $CT_ID -- systemctl restart dealradar-poller"
+echo "  Weiter:  In der Web-UI Keys/Telegram eintragen + testen,"
+echo "           Suchaufträge anlegen und „Jetzt pollen“ klicken."
 rm -rf "$STAGE"
+[ -n "$REMOTE_STAGE" ] && rm -rf "$REMOTE_STAGE"
