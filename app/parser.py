@@ -17,6 +17,7 @@ PRICE_RE = re.compile(r"^([\d\.,]+)\s*€\s*(VB)?$")
 LOCATION_RE = re.compile(r"^(\d{5})\s+(.+)$")
 AD_ID_RE = re.compile(r"/s-anzeige/[^/]+/(\d+)-\d+-\d+")
 DATE_HINTS = ("Heute", "Gestern", "Vorgestern")
+DISTANCE_RE = re.compile(r"\((?:ca\.\s*)?(\d+(?:[.,]\d+)?)\s*km\)")
 
 
 @dataclass
@@ -31,6 +32,8 @@ class Listing:
     posted_hint: str | None
     description: str | None
     image_url: str | None
+    shipping: bool = False          # Karte zeigt „Versand möglich“
+    distance_km: float | None = None  # aus „(ca. 25 km)“ hinter dem Ort, wenn Umkreis-Suche
 
 
 def parse_price(text: str | None) -> tuple[float | None, bool]:
@@ -119,6 +122,16 @@ def parse_search_page(html: str) -> list[Listing]:
             if not posted and any(d in p for d in DATE_HINTS) and LENGTH_OK(p):
                 posted = p
 
+        # Versand-Flag + Distanz (nur wenn die Suche mit Umkreis lief, steht
+        # hinter dem Ort „(ca. 25 km)“ / „(21 km)“)
+        shipping = "Versand möglich" in joined
+        distance_km = None
+        if location:
+            dm = DISTANCE_RE.search(location)
+            if dm:
+                distance_km = float(dm.group(1).replace(",", "."))
+                location = DISTANCE_RE.sub("", location).strip()
+
         listings.append(Listing(
             ad_id=ad_id,
             title=title or (ld.get("title") or ""),
@@ -130,6 +143,8 @@ def parse_search_page(html: str) -> list[Listing]:
             posted_hint=posted,
             description=ld.get("description"),
             image_url=ld.get("contentUrl"),
+            shipping=shipping,
+            distance_km=distance_km,
         ))
     return listings
 

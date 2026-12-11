@@ -35,6 +35,9 @@ class Store:
                 mode TEXT NOT NULL DEFAULT 'deal',
                 min_value_eur REAL NOT NULL DEFAULT 40,
                 value_hints_json TEXT NOT NULL DEFAULT '[]',
+                fulfillment TEXT NOT NULL DEFAULT 'any',
+                home_plz TEXT NOT NULL DEFAULT '',
+                radius_km INTEGER NOT NULL DEFAULT 25,
                 seeded INTEGER NOT NULL DEFAULT 0,
                 last_poll TEXT
             );
@@ -47,6 +50,7 @@ class Store:
                 title TEXT, url TEXT, price_eur REAL, negotiable INTEGER,
                 location TEXT, image_url TEXT, description TEXT,
                 variant TEXT, status TEXT NOT NULL DEFAULT 'seen',
+                shipping INTEGER NOT NULL DEFAULT 0, distance_km REAL,
                 median_eur REAL, discount_pct REAL, score INTEGER,
                 verdict_json TEXT, notified INTEGER NOT NULL DEFAULT 0,
                 feedback TEXT,
@@ -61,10 +65,16 @@ class Store:
         )
         # Migration für bestehende DBs (CT 207 läuft mit Alt-Schema weiter)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(searches)")}
+        cols |= {r[1] for r in self.db.execute("PRAGMA table_info(listings)")}
         for stmt in (
             "ALTER TABLE searches ADD COLUMN mode TEXT NOT NULL DEFAULT 'deal'",
             "ALTER TABLE searches ADD COLUMN min_value_eur REAL NOT NULL DEFAULT 40",
             "ALTER TABLE searches ADD COLUMN value_hints_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE searches ADD COLUMN fulfillment TEXT NOT NULL DEFAULT 'any'",
+            "ALTER TABLE searches ADD COLUMN home_plz TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE searches ADD COLUMN radius_km INTEGER NOT NULL DEFAULT 25",
+            "ALTER TABLE listings ADD COLUMN shipping INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE listings ADD COLUMN distance_km REAL",
         ):
             if stmt.split()[5] not in cols:  # ALTER TABLE searches ADD COLUMN <name> …
                 self.db.execute(stmt)
@@ -86,15 +96,18 @@ class Store:
     def upsert_search(self, cfg: dict) -> int:
         self.db.execute(
             """INSERT INTO searches (name,url,enabled,variants_json,exclude_json,
-                   discount_threshold,poll_minutes,mode,min_value_eur,value_hints_json)
-               VALUES (?,?,?,?,?,?,?,?,?,?)
+                   discount_threshold,poll_minutes,mode,min_value_eur,value_hints_json,
+                   fulfillment,home_plz,radius_km)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(name) DO UPDATE SET url=excluded.url,
                    enabled=excluded.enabled, variants_json=excluded.variants_json,
                    exclude_json=excluded.exclude_json,
                    discount_threshold=excluded.discount_threshold,
                    poll_minutes=excluded.poll_minutes,
                    mode=excluded.mode, min_value_eur=excluded.min_value_eur,
-                   value_hints_json=excluded.value_hints_json""",
+                   value_hints_json=excluded.value_hints_json,
+                   fulfillment=excluded.fulfillment, home_plz=excluded.home_plz,
+                   radius_km=excluded.radius_km""",
             (
                 cfg["name"], cfg["url"], 1 if cfg.get("enabled", True) else 0,
                 json.dumps(cfg.get("variants", []), ensure_ascii=False),
@@ -104,6 +117,9 @@ class Store:
                 cfg.get("mode", "deal") if cfg.get("mode") in ("deal", "free_value") else "deal",
                 float(cfg.get("min_value_eur", 40)),
                 json.dumps(cfg.get("value_hints", []), ensure_ascii=False),
+                cfg.get("fulfillment", "any") if cfg.get("fulfillment") in ("any", "shipping", "local") else "any",
+                str(cfg.get("home_plz", "") or "").strip(),
+                int(cfg.get("radius_km", 25) or 25),
             ),
         )
         self.db.commit()
@@ -145,20 +161,24 @@ class Store:
         if row is None:
             self.db.execute(
                 """INSERT INTO listings (search_id,ad_id,title,url,price_eur,negotiable,
-                       location,image_url,description,variant,first_seen,last_seen)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       location,image_url,description,variant,shipping,distance_km,
+                       first_seen,last_seen)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (search_id, l.ad_id, l.title, l.url, l.price_eur,
                  1 if l.negotiable else 0, l.location, l.image_url,
-                 l.description, variant, now, now),
+                 l.description, variant, 1 if l.shipping else 0, l.distance_km,
+                 now, now),
             )
             is_new = True
         else:
             self.db.execute(
                 """UPDATE listings SET title=?,price_eur=?,negotiable=?,location=?,
-                       image_url=?,description=?,variant=?,last_seen=?
+                       image_url=?,description=?,variant=?,shipping=?,distance_km=?,
+                       last_seen=?
                    WHERE search_id=? AND ad_id=?""",
                 (l.title, l.price_eur, 1 if l.negotiable else 0, l.location,
-                 l.image_url, l.description, variant, now, search_id, l.ad_id),
+                 l.image_url, l.description, variant,
+                 1 if l.shipping else 0, l.distance_km, now, search_id, l.ad_id),
             )
             is_new = False
         if l.price_eur is not None and (row is None or row["price_eur"] != l.price_eur):

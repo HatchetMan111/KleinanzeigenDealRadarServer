@@ -53,6 +53,27 @@ def prefilter(*, price_eur, title, median_eur, sample_n, exclude_keywords,
     return True, discount, "candidate"
 
 
+def fulfillment_ok(*, fulfillment: str, shipping: bool, distance_km: float | None,
+                   radius_km: int = 25) -> tuple[bool, str]:
+    """Fulfillment gate, applied before mode-specific prefilters.
+
+    - any:      alles durch
+    - shipping: nur Karten mit „Versand möglich“
+    - local:    Umkreis wird primär serverseitig über die Such-URL
+                (locationStr/radius) angewendet; hier nur als Sicherheitsnetz:
+                wenn Kleinanzeigen die Distanz in den Ort schreibt
+                („(ca. 25 km)“), muss sie im Radius (+2 km Toleranz) liegen.
+                Fehlt die Angabe, vertrauen wir der serverseitigen Filterung.
+    """
+    if fulfillment == "shipping":
+        return (True, "ok") if shipping else (False, "kein Versand möglich")
+    if fulfillment == "local":
+        if distance_km is not None and distance_km > radius_km + 2:
+            return False, f"ausserhalb Umkreis: {distance_km:.0f} km > {radius_km} km"
+        return True, "ok"
+    return True, "ok"
+
+
 def prefilter_free(*, price_eur, title, description, exclude_keywords,
                    value_hints) -> tuple[bool, str]:
     """Gate for mode='free_value' (Kostenloses > X €), before any LLM call.

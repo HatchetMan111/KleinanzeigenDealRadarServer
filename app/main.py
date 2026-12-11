@@ -62,6 +62,9 @@ def _search_public(row) -> dict:
         "mode": row["mode"] if "mode" in row.keys() else "deal",
         "min_value_eur": row["min_value_eur"] if "min_value_eur" in row.keys() else 40,
         "value_hints": json.loads(row["value_hints_json"] or "[]") if "value_hints_json" in row.keys() else [],
+        "fulfillment": row["fulfillment"] if "fulfillment" in row.keys() else "any",
+        "home_plz": row["home_plz"] if "home_plz" in row.keys() else "",
+        "radius_km": row["radius_km"] if "radius_km" in row.keys() else 25,
         "poll_minutes": row["poll_minutes"],
         "seeded": bool(row["seeded"]), "last_poll": row["last_poll"],
         "listings_count": int(store.db.execute(
@@ -125,6 +128,9 @@ async def api_upsert_search(req: Request):
         "mode": body.get("mode", "deal"),
         "min_value_eur": float(body.get("min_value_eur", 40) or 40),
         "value_hints": hints,
+        "fulfillment": body.get("fulfillment", "any"),
+        "home_plz": str(body.get("home_plz", "") or "").strip(),
+        "radius_km": int(body.get("radius_km", 25) or 25),
         "name": str(body.get("name", "")).strip(),
         "url": str(body.get("url", "")).strip(),
         "enabled": body.get("enabled", True),
@@ -458,6 +464,15 @@ Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die
 </select>
 <label>Mindestwert in € (nur Modus „Nur Kostenloses“)</label><input id="q-minvalue" type="number" value="40" min="0">
 <label>Wert-Hinweise, nur für Kostenlos-Modus (Komma-getrennt: sofa, fahrrad, waschmaschine, …)</label><input id="q-hints" placeholder="sofa, fahrrad, waschmaschine, klavier">
+<label>Erfüllung / Abholung</label>
+<select id="q-fulfillment">
+<option value="any">🌍 Überall — Abholung oder Versand egal</option>
+<option value="local">📍 Nur Abholung im Umkreis (PLZ + Radius unten)</option>
+<option value="shipping">📦 Nur mit Versand (liefern lassen)</option>
+</select>
+<label>PLZ für Umkreis (nur bei „Umkreis“)</label><input id="q-plz" placeholder="97993" maxlength="5" inputmode="numeric">
+<label>Radius in km (nur bei „Umkreis“)</label><input id="q-radius" type="number" value="25" min="1" max="500">
+<p class="hint">Der Umkreis wird direkt in der Kleinanzeigen-Suche angewendet (locationStr + Radius) — die Treffer kommen also schon lokal gefiltert zurück. „Nur Versand“ filtert auf Inserate mit „Versand möglich“.</p>
 <label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
 <label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
 <label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
@@ -490,6 +505,11 @@ async function loadSearches() {
       ? '🎁 <b>Nur Kostenloses</b> — Alarm ab Wert ca. <b>' + (s.min_value_eur ?? 40) + ' €</b>'
         + ((s.value_hints||[]).length ? ' · Wert-Hinweise: <i>' + escapeHtml(s.value_hints.join(', ')) + '</i>' : '')
       : '🎯 <b>Deal-Modus</b> — Preis vs. Marktmedian') +
+    '<br>🚚 ' + (s.fulfillment === 'shipping'
+      ? '<b>Nur Versand</b> (liefern lassen)'
+      : s.fulfillment === 'local'
+        ? '📍 <b>Abholung im Umkreis</b> von <b>' + (s.radius_km ?? 25) + ' km</b> um PLZ <b>' + escapeHtml(s.home_plz || '?') + '</b>'
+        : '🌍 Überall — Abholung oder Versand egal') +
     '<br>🏷️ Varianten: ' + variants +
     '<br>🚫 Ausschluss: ' + exclude +
     '<br><small>🎯 Deal-Schwelle: −' + Math.round(s.discount_threshold*100) + '% unter Varianten-Median' +
@@ -511,6 +531,9 @@ async function saveSearch() {
     mode: document.getElementById('q-mode').value,
     min_value_eur: document.getElementById('q-minvalue').value,
     value_hints: document.getElementById('q-hints').value,
+    fulfillment: document.getElementById('q-fulfillment').value,
+    home_plz: document.getElementById('q-plz').value,
+    radius_km: document.getElementById('q-radius').value,
     exclude_keywords: document.getElementById('q-exclude').value,
     variants: document.getElementById('q-variants').value};
   const r = await (await fetch('/api/searches', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
@@ -526,6 +549,9 @@ function editSearch(id) {
   document.getElementById('q-mode').value = s.mode || 'deal';
   document.getElementById('q-minvalue').value = s.min_value_eur ?? 40;
   document.getElementById('q-hints').value = (s.value_hints||[]).join(', ');
+  document.getElementById('q-fulfillment').value = s.fulfillment || 'any';
+  document.getElementById('q-plz').value = s.home_plz || '';
+  document.getElementById('q-radius').value = s.radius_km ?? 25;
   document.getElementById('q-exclude').value = (s.exclude_keywords||[]).join(', ');
   document.getElementById('q-variants').value = (s.variants||[]).map(v => v.name + ': ' + (v.keywords||[]).join(', ')).join('\\n');
   window.scrollTo({top: 0, behavior: 'smooth'});

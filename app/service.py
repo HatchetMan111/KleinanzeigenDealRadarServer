@@ -15,8 +15,8 @@ from pathlib import Path
 import yaml
 
 from .parser import Listing
-from .scoring import (JudgeError, is_alarm, judge_listing, match_variant,
-                      prefilter, prefilter_free)
+from .scoring import (JudgeError, fulfillment_ok, is_alarm, judge_listing,
+                      match_variant, prefilter, prefilter_free)
 from .scraper import BlockedError, fetch_search_page_sync
 from .settings import SettingsStore
 from .storage import Store
@@ -72,6 +72,19 @@ def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
     threshold = float(search_row["discount_threshold"])
     mode = search_row["mode"] if "mode" in search_row.keys() else "deal"
     min_value = float(search_row["min_value_eur"]) if "min_value_eur" in search_row.keys() else 40.0
+
+    # Erfüllung zuerst: „nur Versand“ / Abhol-Umkreis gilt für beide Modi
+    fulfillment = search_row["fulfillment"] if "fulfillment" in search_row.keys() else "any"
+    radius_km = int(search_row["radius_km"]) if "radius_km" in search_row.keys() else 25
+    ful_ok, ful_reason = fulfillment_ok(
+        fulfillment=fulfillment, shipping=listing.shipping,
+        distance_km=listing.distance_km, radius_km=radius_km)
+    if not ful_ok:
+        store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
+                          median_eur=None, discount_pct=None, score=None,
+                          verdict={"prefilter": ful_reason, "mode": mode})
+        return {"outcome": "rejected", "reason": ful_reason, "discount": None,
+                "median": None, "mode": mode}
 
     if mode == "free_value":
         hints = json.loads(search_row["value_hints_json"] or "[]") \
@@ -137,9 +150,29 @@ def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
             "discount": discount, "median": median, "notified": notified}
 
 
+def build_effective_url(search_row) -> str:
+    """Umkreis-Suchen bekommen locationStr/radius als URL-Parameter
+    (serverseitig gefiltert — sonst kämen auf Seite 1 nur bundesweite
+    Neu-Inserate an). Eine bereits in der URL enthaltene Filterung des
+    Nutzers hat Vorrang und wird nicht überschrieben."""
+    keys = search_row.keys()
+    if "fulfillment" not in keys or search_row["fulfillment"] != "local":
+        return search_row["url"]
+    plz = str(search_row["home_plz"] or "").strip() if "home_plz" in keys else ""
+    if not plz:
+        return search_row["url"]
+    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+    parsed = urlparse(search_row["url"])
+    qs = parse_qs(parsed.query)
+    qs.setdefault("locationStr", [plz])
+    radius = int(search_row["radius_km"]) if "radius_km" in keys else 25
+    qs.setdefault("radius", [str(radius)])
+    return urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
+
+
 def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
     variants = json.loads(search_row["variants_json"] or "[]")
-    listings = fetch_search_page_sync(search_row["url"], profile_dir)
+    listings = fetch_search_page_sync(build_effective_url(search_row), profile_dir)
     seeding = not search_row["seeded"]
     new_count = judged = alarms = 0
     for listing in listings:

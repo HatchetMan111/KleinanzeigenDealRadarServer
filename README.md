@@ -21,6 +21,7 @@ Erster Poll einer Suche seedet nur das Markt-Sample (kein Alarm). Web-UI (:8796,
 
 - **⚙️ Einstellungen:** OpenRouter-Key + Modell, Telegram-Token + Chat-ID eintragen/speichern/löschen, mit **Test-Buttons** (Telegram-Testnachricht, Key-Prüfung gegen OpenRouters `/auth/key` — kostenlos, kein LLM-Call).
 - **🔍 Suchaufträge** (eigene Seite `/suchauftraege`): Übersichtskarten zeigen URL, Varianten, Ausschluss-Wörter, Schwelle, Intervall, Status, letzten Poll und Inserate-Anzahl; anlegen/bearbeiten/pausieren/**löschen**, Varianten als Textzeilen `name: keyword1, keyword2` (eine Zeile je Variante, spezifischste zuerst) — plus **„Jetzt pollen“** für einen sofortigen Einzel-Poll im Hintergrund.
+- **🚚 Erfüllung pro Suchauftrag:** 🌍 überall · 📦 **nur Versand** (Filter auf Karten mit „Versand möglich“) · 📍 **Abholung im Umkreis** (eigene PLZ + Radius in km — wird als `locationStr`/`radius` direkt in der Kleinanzeigen-Such-URL angewendet, sodass schon die Trefferliste lokal ist; zusätzlich Distanz-Gate als Sicherheitsnetz). Gilt für Deal- wie Free-Value-Suchen.
 - **📋 Inserate:** alle Treffer mit Urteil; Feedback-Buttons (`deal`/`kein_deal`/`betrug`) dienen der Kalibrierung.
 
 `config/searches.yaml` seedet nur eine *leere* Datenbank (Erststart); danach ist die UI die Quelle der Wahrheit und UI-Edits werden nie von der Datei überschrieben.
