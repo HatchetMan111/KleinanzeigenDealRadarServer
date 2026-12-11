@@ -39,6 +39,10 @@ msg_info "Python-Umgebung + Playwright-Chromium (mit System-Abhängigkeiten)"
 python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install --quiet --upgrade pip >/dev/null
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
+# Browser fest ins App-Verzeichnis installieren: dieses Skript läuft als root,
+# der Poller als $APP_USER — ohne festen Pfad sucht Playwright im falschen
+# $HOME/.cache ("Executable doesn't exist").
+export PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/.cache/ms-playwright"
 "$APP_DIR/venv/bin/playwright" install --with-deps chromium >/dev/null 2>&1 \
   || "$APP_DIR/venv/bin/playwright" install chromium
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
@@ -57,6 +61,7 @@ EnvironmentFile=$APP_DIR/.env
 Environment=DEALRADAR_DB=$APP_DIR/data/dealradar.db
 Environment=DEALRADAR_SEARCHES=$APP_DIR/config/searches.yaml
 Environment=DEALRADAR_PROFILE_DIR=$APP_DIR/data/browser-profile
+Environment=PLAYWRIGHT_BROWSERS_PATH=$APP_DIR/.cache/ms-playwright
 ExecStart=$APP_DIR/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $APP_PORT
 Restart=on-failure
 RestartSec=5
@@ -78,6 +83,7 @@ EnvironmentFile=$APP_DIR/.env
 Environment=DEALRADAR_DB=$APP_DIR/data/dealradar.db
 Environment=DEALRADAR_SEARCHES=$APP_DIR/config/searches.yaml
 Environment=DEALRADAR_PROFILE_DIR=$APP_DIR/data/browser-profile
+Environment=PLAYWRIGHT_BROWSERS_PATH=$APP_DIR/.cache/ms-playwright
 ExecStart=$APP_DIR/venv/bin/python -m app.service --loop
 Restart=on-failure
 RestartSec=30
@@ -87,5 +93,6 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now dealradar-api dealradar-poller >/dev/null 2>&1 || true
-msg_ok "Fertig. Keys (OpenRouter/Telegram) in $APP_DIR/.env eintragen, Suchen in $APP_DIR/config/searches.yaml, dann: systemctl restart dealradar-poller"
+systemctl enable dealradar-api dealradar-poller >/dev/null 2>&1 || true
+systemctl restart dealradar-api dealradar-poller
+msg_ok "Fertig. Jetzt Web-UI öffnen und Keys/Suchen eintragen: http://<CT-IP>:$APP_PORT"
