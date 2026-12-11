@@ -176,6 +176,20 @@ def test_ensure_free_value_hints_merges_defaults(tmp_path):
     assert ensure_free_value_hints(store) == 0  # idempotent
 
 
+def test_run_once_seeds_yaml_example_and_native_on_fresh_db(tmp_path, monkeypatch):
+    """Fresh-install order (found in simulation): YAML example AND native
+    free search must both land in an empty DB."""
+    import app.service as service
+    monkeypatch.setattr(service, "fetch_search_page_sync", lambda url, profile: [])
+    store = Store(tmp_path / "fresh.db")
+    example = {"name": "Beispiel", "url": "https://example.invalid/b",
+               "mode": "deal"}
+    service.run_once(store, [example], None)
+    names = [r["name"] for r in store.searches(enabled_only=False)]
+    assert "Beispiel" in names
+    assert any("Kostenloses" in n for n in names)
+
+
 def test_native_search_created_once_and_stays_deleted(tmp_path):
     store = Store(tmp_path / "t.db")
     assert ensure_native_searches(store) is True

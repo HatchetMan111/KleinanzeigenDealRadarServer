@@ -326,13 +326,16 @@ def re_evaluate_listings(store: Store, search_id: int | None = None,
 
 
 def run_once(store: Store, searches_cfg: list[dict], profile_dir: str | None) -> list[dict]:
-    ensure_native_searches(store)  # nativer "Kostenloses > 40 €"-Suchauftrag (einmalig)
-    ensure_free_value_hints(store)  # Default-Wert-Hinweise in Gratis-Suchen nachziehen
     # searches.yaml only seeds an EMPTY database — afterwards the Web-UI is
     # the source of truth, so UI edits are never overwritten by the file.
+    # IMPORTANT ORDER: yaml-seed BEFORE the native search, otherwise the
+    # native row makes the DB "non-empty" and the example search never lands
+    # on fresh installs (caught in the fresh-install simulation).
     if searches_cfg and not store.searches(enabled_only=False):
         for cfg in searches_cfg:
             store.upsert_search(cfg)
+    ensure_native_searches(store)  # nativer "Kostenloses > 40 €"-Suchauftrag (einmalig)
+    ensure_free_value_hints(store)  # Default-Wert-Hinweise in Gratis-Suchen nachziehen
     results = []
     for row in store.searches(enabled_only=True):
         try:
