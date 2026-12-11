@@ -71,6 +71,7 @@ def test_search_crud_via_api():
                                    {"name": "z1", "keywords": ["z1"]}]
     assert search["exclude_keywords"] == ["defekt", "kaputt"]
     assert search["enabled"] is True
+    assert search["listings_count"] == 0
 
     # toggle off/on
     assert client.post(f"/api/searches/{sid}/enabled", json={"enabled": False}).status_code == 200
@@ -95,12 +96,19 @@ def test_pages_split_and_favicon_and_theme():
     assert "OpenRouter API-Key" not in main_html
     assert 'id="q-name"' not in main_html
 
-    # Einstellungsseite: Keys/Telegram + Suchauftrag-Formulare
+    # Einstellungsseite: nur Keys/Telegram (Suchaufträge haben eigene Seite)
     settings_html = client.get("/einstellungen").text
-    for marker in ("OpenRouter", "Telegram", "Suchaufträge", "Modell-Varianten",
-                   "Jetzt pollen", 'id="s-key"', 'id="q-name"'):
+    for marker in ("OpenRouter", "Telegram", 'id="s-key"', 'href="/suchauftraege"'):
         assert marker in settings_html, marker
+    assert 'id="q-name"' not in settings_html
     assert "Inserate &amp; KI-Urteile" not in settings_html
+
+    # Suchauftrags-Seite: Übersicht (was wird gesucht) + Aktionen inkl. Löschen
+    searches_html = client.get("/suchauftraege").text
+    for marker in ("Suchaufträge", 'id="q-name"', "Modell-Varianten", "Ausschluss",
+                   "Jetzt pollen", "Löschen", "Bearbeiten", "theme-toggle"):
+        assert marker in searches_html, marker
+    assert 'id="s-key"' not in searches_html
 
     # Favicon wird ausgeliefert (Tab/Adresleiste)
     svg = client.get("/favicon.svg")

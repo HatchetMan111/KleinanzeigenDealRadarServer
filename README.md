@@ -15,10 +15,10 @@ Bei der Recherche (Dezember 2026) gab es kein Open-Source-Projekt, das die volle
 3. **KI-Urteil (OpenRouter):** Nur Vorfilter-Kandidaten kosten einen LLM-Call (Default `google/gemini-2.5-flash-lite`, Vision an). Das Modell bekommt den **echten Median als Fakt** und darf keinen eigenen Marktpreis erfinden; es bewertet Zustand, Bundle, Relevanz und Betrugsflags und liefert strukturiertes JSON.
 4. **Alarm:** Telegram (Foto, Preis vs. Median, Score, Gründe) **nur wenn** Abschlag ≥ Schwelle **und** Score ≥ 70 **und** kein harter Betrugsflag. Alles andere landet nur in der Web-UI.
 
-Erster Poll einer Suche seedet nur das Markt-Sample (kein Alarm). Web-UI (:8796, ohne Login — nur LAN, mit Favicon + **Hell/Dunkel-Umschalter** oben rechts, wird im Browser gespeichert) ist in zwei Seiten geteilt: **Hauptseite** (`/`, nur Inserate & Urteile mit Feedback) und **Einstellungen** (`/einstellungen`, alles zum Eintragen):
+Erster Poll einer Suche seedet nur das Markt-Sample (kein Alarm). Web-UI (:8796, ohne Login — nur LAN, mit Favicon + **Hell/Dunkel-Umschalter** oben rechts, wird im Browser gespeichert) ist in drei Seiten geteilt: **Hauptseite** (`/`, nur Inserate & Urteile mit Feedback), **Suchaufträge** (`/suchauftraege`, Übersicht „was wird gesucht“ + alle Aktionen) und **Einstellungen** (`/einstellungen`, Keys & Telegram):
 
 - **⚙️ Einstellungen:** OpenRouter-Key + Modell, Telegram-Token + Chat-ID eintragen/speichern/löschen, mit **Test-Buttons** (Telegram-Testnachricht, Key-Prüfung gegen OpenRouters `/auth/key` — kostenlos, kein LLM-Call).
-- **🔍 Suchaufträge:** anlegen/bearbeiten/pausieren/löschen, Varianten als Textzeilen `name: keyword1, keyword2` (eine Zeile je Variante, spezifischste zuerst), Ausschluss-Wörter, Deal-Schwelle in %, Poll-Intervall — plus **„Jetzt pollen“** für einen sofortigen Einzel-Poll im Hintergrund.
+- **🔍 Suchaufträge** (eigene Seite `/suchauftraege`): Übersichtskarten zeigen URL, Varianten, Ausschluss-Wörter, Schwelle, Intervall, Status, letzten Poll und Inserate-Anzahl; anlegen/bearbeiten/pausieren/**löschen**, Varianten als Textzeilen `name: keyword1, keyword2` (eine Zeile je Variante, spezifischste zuerst) — plus **„Jetzt pollen“** für einen sofortigen Einzel-Poll im Hintergrund.
 - **📋 Inserate:** alle Treffer mit Urteil; Feedback-Buttons (`deal`/`kein_deal`/`betrug`) dienen der Kalibrierung.
 
 `config/searches.yaml` seedet nur eine *leere* Datenbank (Erststart); danach ist die UI die Quelle der Wahrheit und UI-Edits werden nie von der Datei überschrieben.

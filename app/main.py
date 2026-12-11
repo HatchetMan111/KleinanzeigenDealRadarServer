@@ -61,6 +61,9 @@ def _search_public(row) -> dict:
         "discount_threshold": row["discount_threshold"],
         "poll_minutes": row["poll_minutes"],
         "seeded": bool(row["seeded"]), "last_poll": row["last_poll"],
+        "listings_count": int(store.db.execute(
+            "SELECT COUNT(*) FROM listings WHERE search_id=?", (row["id"],)
+        ).fetchone()[0]),
     }
 
 
@@ -271,6 +274,7 @@ td,th{border:1px solid var(--border);padding:.35rem;vertical-align:top}
 .chips{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
 .chip{background:var(--card);border:1px solid var(--border);border-radius:999px;padding:.3rem .8rem}
 .chip b{color:var(--accent)}
+.chip-linear{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:.1rem .45rem;font-size:.92em}
 pre{white-space:pre-wrap}
 """
 
@@ -303,6 +307,7 @@ themeLabel();
 def _shell(title: str, active: str, content: str) -> HTMLResponse:
     nav_main = ' class="active"' if active == "main" else ""
     nav_settings = ' class="active"' if active == "settings" else ""
+    nav_searches = ' class="active"' if active == "searches" else ""
     return HTMLResponse(f"""<!doctype html><html lang="de"><head><meta charset=utf-8>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} · KleinanzeigenDealRadar</title>
@@ -312,7 +317,7 @@ def _shell(title: str, active: str, content: str) -> HTMLResponse:
 <style>{_PAGE_CSS}</style></head><body>
 <header>
 <a class="brand" href="/">🕵️ KleinanzeigenDealRadar</a>
-<nav><a href="/"{nav_main}>Hauptseite</a><a href="/einstellungen"{nav_settings}>Einstellungen</a></nav>
+<nav><a href="/"{nav_main}>Hauptseite</a><a href="/suchauftraege"{nav_searches}>Suchaufträge</a><a href="/einstellungen"{nav_settings}>Einstellungen</a></nav>
 <span class="spacer"></span>
 <button id="theme-toggle" onclick="toggleTheme()" title="Hell/Dunkel umschalten">🌙 Dunkel</button>
 </header>
@@ -350,7 +355,7 @@ def index():
 <span class="chip">🤖 KI-geprüft: <b>{stats['judged']}</b></span>
 <span class="chip">🚨 Alarme: <b>{stats['alarmed']}</b></span>
 </div>
-<p class="hint">Suchaufträge, Keys &amp; Telegram verwaltest du unter <a href="/einstellungen">Einstellungen</a>.
+<p class="hint"><a href="/suchauftraege">Suchaufträge</a> anlegen &amp; verwalten · Keys &amp; Telegram unter <a href="/einstellungen">Einstellungen</a>.
 Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
 <section><table><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr>
 {listings_html}</table></section>
@@ -387,20 +392,10 @@ def settings_page():
 <button onclick="clearSecrets()">🔑 Keys löschen</button>
 </p><pre id="settings-result"></pre></section>
 
-<section><h2>🔍 Suchaufträge</h2>
-<label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
-<label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
-<label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
-<label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
-<label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
-<label>Modell-Varianten — eine Zeile je Variante: <code>name: keyword1, keyword2</code></label>
-<textarea id="q-variants" rows="4" placeholder="ally-x: ally x, xbox ally x&#10;z1: z1"></textarea>
-<p class="hint">Varianten oben = spezifischste zuerst. Inserate ohne Varianten-Treffer werden gegen den billigsten Varianten-Median geprüft.</p>
-<button onclick="saveSearch()">➕ Suchauftrag speichern</button>
-<div id="search-list" style="margin-top:1rem">lade…</div>
-</section>
+<p class="hint">🔍 Suchaufträge legst du auf der eigenen Seite an: <a href="/suchauftraege">Suchaufträge verwalten →</a></p>
 
 <script>
+function escapeHtml(x) { const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }
 function showSettings(s) {
   document.getElementById('settings-status').innerHTML =
     'OpenRouter-Key: ' + (s.openrouter_api_key.configured ? '✅ gesetzt ' + s.openrouter_api_key.hint : '❌ fehlt') +
@@ -431,22 +426,64 @@ async function testOpenRouter() {
   const r = await (await fetch('/api/settings/test-openrouter', {method:'POST'})).json();
   document.getElementById('settings-result').textContent = r.ok ? '✅ Key gültig: ' + JSON.stringify(r.detail) : '❌ ' + r.error;
 }
+loadSettings();
+
+</script>"""
+    return _shell("Einstellungen", "settings", content)
+
+
+@app.get("/suchauftraege", response_class=HTMLResponse)
+def searches_page():
+    content = """
+<h1>🔍 Suchaufträge</h1>
+<p class="hint">Hier siehst du, was gesucht wird — und kannst Suchen anlegen, bearbeiten, pausieren, sofort pollen oder löschen.
+Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die Treffer auf der <a href="/">Hauptseite</a>.</p>
+
+<section><h2>➕ Neuer Suchauftrag / bearbeiten</h2>
+<label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
+<label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
+<label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
+<label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
+<label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
+<label>Modell-Varianten — eine Zeile je Variante: <code>name: keyword1, keyword2</code></label>
+<textarea id="q-variants" rows="4" placeholder="ally-x: ally x, xbox ally x&#10;z1: z1"></textarea>
+<p class="hint">Varianten oben = spezifischste zuerst. Inserate ohne Varianten-Treffer werden gegen den billigsten Varianten-Median geprüft.
+Zum Bearbeiten unten auf „✏️ Bearbeiten“ klicken — die Werte landen hier im Formular; Speichern mit dem gleichen Namen überschreibt sie.</p>
+<button onclick="saveSearch()">💾 Suchauftrag speichern</button>
+</section>
+
+<section><h2>📋 Aktive &amp; pausierte Suchaufträge</h2>
+<div id="search-list">lade…</div>
+</section>
+
+<script>
+function escapeHtml(x) { const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }
 async function loadSearches() {
   const list = await (await fetch('/api/searches')).json();
-  document.getElementById('search-list').innerHTML = list.length ? list.map(s =>
-    '<div style="border-top:1px solid var(--border);padding:.5rem 0"><b>' + escapeHtml(s.name) + '</b> ' +
-    (s.enabled ? '🟢 aktiv' : '⚪ pausiert') + ' · ' + escapeHtml(s.url) +
-    '<br><small>Variants: ' + escapeHtml((s.variants||[]).map(v=>v.name).join(', ') || '—') +
-    ' · Schwelle −' + Math.round(s.discount_threshold*100) + '% · alle ' + s.poll_minutes + ' min · ' +
-    (s.seeded ? 'Markt geseedet' : 'noch nicht geseedet') + ' · letzter Poll: ' + (s.last_poll || '—') + '</small><br>' +
-    '<button onclick="toggleSearch(' + s.id + ',' + (!s.enabled) + ')">' + (s.enabled ? '⏸ Pausieren' : '▶ Aktivieren') + '</button> ' +
-    '<button onclick="pollNow(' + s.id + ')">▶ Jetzt pollen</button> ' +
-    '<button onclick="editSearch(' + s.id + ')">✏️ Bearbeiten</button> ' +
-    '<button onclick="deleteSearch(' + s.id + ')">🗑 Löschen</button></div>').join('')
-    : '<p class="hint">Noch keine Suchaufträge — oben eintragen und speichern.</p>';
   window._searches = list;
+  document.getElementById('search-list').innerHTML = list.length ? list.map(s => {
+    const variants = (s.variants||[]).length
+      ? s.variants.map(v => '<span class="chip-linear">' + escapeHtml(v.name) + ': <i>' + escapeHtml((v.keywords||[]).join(', ')) + '</i></span>').join(' ')
+      : '<span class="hint">keine Varianten (ein Median für alles)</span>';
+    const exclude = (s.exclude_keywords||[]).length ? escapeHtml(s.exclude_keywords.join(', ')) : '—';
+    return '<div style="border:1px solid var(--border);border-radius:8px;padding:.8rem;margin:.6rem 0;background:var(--input)">' +
+    '<b style="font-size:1.05em">' + escapeHtml(s.name) + '</b> ' +
+    (s.enabled ? '🟢 aktiv' : '⚪ pausiert') +
+    '<br><span class="hint">🔗 <a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener">' + escapeHtml(s.url) + '</a></span>' +
+    '<br>🏷️ Varianten: ' + variants +
+    '<br>🚫 Ausschluss: ' + exclude +
+    '<br><small>🎯 Deal-Schwelle: −' + Math.round(s.discount_threshold*100) + '% unter Varianten-Median' +
+    ' · ⏱️ alle ' + s.poll_minutes + ' min' +
+    ' · 📋 ' + (s.listings_count ?? '?') + ' Inserate' +
+    ' · ' + (s.seeded ? '🌱 Markt geseedet' : '🌱 noch nicht geseedet') +
+    ' · letzter Poll: ' + (s.last_poll ? escapeHtml(s.last_poll.slice(0,16).replace('T',' ')) : '—') + '</small>' +
+    '<br><button onclick="pollNow(' + s.id + ')">▶ Jetzt pollen</button> ' +
+    '<button onclick="toggleSearch(' + s.id + ',' + (!s.enabled) + ')">' + (s.enabled ? '⏸ Pausieren' : '▶ Aktivieren') + '</button> ' +
+    '<button onclick="editSearch(' + s.id + ')">✏️ Bearbeiten</button> ' +
+    '<button onclick="deleteSearch(' + s.id + ')">🗑 Löschen</button></div>';
+  }).join('')
+    : '<p class="hint">Noch keine Suchaufträge — oben eintragen und speichern.</p>';
 }
-function escapeHtml(x) { const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }
 async function saveSearch() {
   const body = {name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
     poll_minutes: document.getElementById('q-poll').value,
@@ -472,13 +509,13 @@ async function toggleSearch(id, enabled) {
   loadSearches();
 }
 async function deleteSearch(id) {
-  if (!confirm('Suche inkl. ihrer Inserate löschen?')) return;
+  if (!confirm('Suche inkl. ihrer Inserate löschen? Das lässt sich nicht rückgängig machen.')) return;
   await fetch('/api/searches/' + id, {method:'DELETE'}); loadSearches();
 }
 async function pollNow(id) {
   const r = await (await fetch('/api/searches/' + id + '/poll-now', {method:'POST'})).json();
-  alert(r.hint || 'gestartet'); setTimeout(() => location.reload(), 35000);
+  alert(r.hint || 'gestartet'); setTimeout(() => loadSearches(), 35000);
 }
-loadSettings(); loadSearches();
+loadSearches();
 </script>"""
-    return _shell("Einstellungen", "settings", content)
+    return _shell("Suchaufträge", "searches", content)
