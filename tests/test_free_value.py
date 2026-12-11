@@ -163,6 +163,19 @@ def test_re_evaluate_seeded_free_listings(tmp_path, monkeypatch):
     assert service.re_evaluate_listings(store)["checked"] == 0
 
 
+def test_ensure_free_value_hints_merges_defaults(tmp_path):
+    from app.service import ensure_free_value_hints
+    store = Store(tmp_path / "h.db")
+    sid = store.upsert_search({"name": "f", "url": "https://example.invalid/f",
+                               "mode": "free_value", "value_hints": ["slugwort"]})
+    assert ensure_free_value_hints(store) == 1
+    row = store.get_search(sid)
+    import json as _json
+    hints = _json.loads(row["value_hints_json"])
+    assert "slugwort" in hints and "wohnwand" in hints
+    assert ensure_free_value_hints(store) == 0  # idempotent
+
+
 def test_native_search_created_once_and_stays_deleted(tmp_path):
     store = Store(tmp_path / "t.db")
     assert ensure_native_searches(store) is True

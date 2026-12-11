@@ -48,6 +48,29 @@ NATIVE_FREE_SEARCH = {
 }
 
 
+def ensure_free_value_hints(store: Store) -> int:
+    """Merge the default value hints into existing free_value searches.
+
+    Searches created before the hint list was expanded (or via slug-only
+    sanitizing) would otherwise keep rejecting items like 'Wohnwand' at the
+    prefilter. Idempotent; returns how many searches were updated.
+    """
+    updated = 0
+    for row in store.searches(enabled_only=False):
+        if "mode" not in row.keys() or row["mode"] != "free_value":
+            continue
+        current = json.loads(row["value_hints_json"] or "[]") \
+            if "value_hints_json" in row.keys() else []
+        merged = list(dict.fromkeys([*current, *DEFAULT_FREE_VALUE_HINTS]))[:120]
+        if merged != current:
+            store.db.execute(
+                "UPDATE searches SET value_hints_json=? WHERE id=?",
+                (json.dumps(merged, ensure_ascii=False), row["id"]))
+            store.db.commit()
+            updated += 1
+    return updated
+
+
 def ensure_native_searches(store: Store) -> bool:
     """Create the built-in free-value search exactly once per database."""
     if store.get_meta("native_free_v1"):
@@ -304,6 +327,7 @@ def re_evaluate_listings(store: Store, search_id: int | None = None,
 
 def run_once(store: Store, searches_cfg: list[dict], profile_dir: str | None) -> list[dict]:
     ensure_native_searches(store)  # nativer "Kostenloses > 40 €"-Suchauftrag (einmalig)
+    ensure_free_value_hints(store)  # Default-Wert-Hinweise in Gratis-Suchen nachziehen
     # searches.yaml only seeds an EMPTY database — afterwards the Web-UI is
     # the source of truth, so UI edits are never overwritten by the file.
     if searches_cfg and not store.searches(enabled_only=False):
