@@ -97,7 +97,19 @@ def test_pages_split_and_favicon_and_theme():
         ad_id="999", title="Testrad", url="https://example.invalid/999",
         price_text="100 €", price_eur=100.0, negotiable=False,
         location="97993 Creglingen", posted_hint="Heute",
-        description="d", image_url=None), None)
+        description="d", image_url="https://img.example.invalid/x.jpg"), None)
+    # Gratis-Eintrag mit KI-Wertschätzung für Marktwert-Spalte + "Kostenlos"-Anzeige
+    fid = main_module.store.upsert_search({
+        "name": "Mobil-Free", "url": "https://example.invalid/f", "mode": "free_value"})
+    main_module.store.record_listing(fid, Listing(
+        ad_id="888", title="Wohnwand zu verschenken", url="https://example.invalid/888",
+        price_text="Zu verschenken", price_eur=0.0, negotiable=False,
+        location="97993 Creglingen", posted_hint="Heute",
+        description="Zu verschenken", image_url="https://img.example.invalid/wohnwand.jpg"), None)
+    main_module.store.set_verdict(fid, "888", status="judged", median_eur=None,
+                                  discount_pct=1.0, score=72,
+                                  verdict={"score": 72, "good_deal": True,
+                                           "estimated_value_eur": 90})
 
     main_html = client.get("/").text
     # Hauptseite: nur Inserate + Nav, KEINE Formulare (nicht erschlagen)
@@ -105,7 +117,10 @@ def test_pages_split_and_favicon_and_theme():
                    'rel="icon"', "/favicon.svg", "data-theme", "dealradar-theme",
                    # Mobil: Karten-Tabelle statt breiter Tabelle
                    'class="listings"', "data-label='Preis'", "@media (max-width:760px)",
-                   'name="theme-color"'):
+                   'name="theme-color"',
+                   # Marktwert-Spalte + Foto-Hotlink + Gratis-Anzeige
+                   "Marktwert", "data-label='Marktwert'", "class='thumb'",
+                   "Kostenlos", "ca. 90 €"):
         assert marker in main_html, marker
     assert "OpenRouter API-Key" not in main_html
     assert 'id="q-name"' not in main_html

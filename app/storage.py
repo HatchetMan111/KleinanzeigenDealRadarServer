@@ -231,7 +231,7 @@ class Store:
 
     def recent(self, limit: int = 100) -> list[sqlite3.Row]:
         return list(self.db.execute(
-            """SELECT l.*, s.name AS search_name FROM listings l
+            """SELECT l.*, s.name AS search_name, s.mode AS search_mode FROM listings l
                JOIN searches s ON s.id=l.search_id
                ORDER BY l.first_seen DESC LIMIT ?""", (limit,)))
 

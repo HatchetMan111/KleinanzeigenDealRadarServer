@@ -376,6 +376,7 @@ td,th{border:1px solid var(--border);padding:.35rem;vertical-align:top}
 .chip-linear{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:.1rem .45rem;font-size:.92em}
 pre{white-space:pre-wrap}
 td{overflow-wrap:anywhere}
+.thumb{width:72px;height:54px;object-fit:cover;border-radius:6px;border:1px solid var(--border);float:left;margin:0 .55rem .2rem 0;background:var(--card)}
 @media (max-width:760px){
   header{padding:.6rem .8rem;gap:.6rem}
   header .brand{font-size:1rem}
@@ -394,6 +395,7 @@ td{overflow-wrap:anywhere}
   table.listings td[data-label=""]::before,
   table.listings td:not([data-label])::before{display:none}
   table.listings td a{font-weight:600}
+  .thumb{width:100%;height:150px;float:none;display:block;margin:0 0 .45rem}
 }
 """
 
@@ -455,20 +457,49 @@ def index():
         badge = BADGES.get(r["status"], r["status"])
         if r["notified"]:
             badge += " · 📲 gesendet"
-        price_str = "—" if r["price_eur"] is None else f"{r['price_eur']:.0f} €"
+        # Preis = Angebotspreis des Inserats; Marktwert = eigene Spalte daneben
+        # (Free-Value: KI-Schätzung, Deal-Modus: Median der Vergleichsinserate)
+        is_free = ("search_mode" in r.keys() and r["search_mode"] == "free_value")
+        if r["price_eur"] is None:
+            price_str = "🎁 Kostenlos" if is_free else "—"
+        elif r["price_eur"] == 0:
+            price_str = "🎁 Kostenlos"
+        else:
+            price_str = f"{r['price_eur']:.0f} €"
+        try:
+            verdict_obj = json.loads(r["verdict_json"] or "{}")
+        except ValueError:
+            verdict_obj = {}
+        est = verdict_obj.get("estimated_value_eur") or 0
+        if is_free and est:
+            market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
+        elif r["median_eur"]:
+            market_str = f"Ø {r['median_eur']:.0f} € <span class='hint'>(Median)</span>"
+        elif est:
+            market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
+        else:
+            market_str = "—"
+        # Foto per Hotlink (kein Server-Download!): Browser laedt lazy direkt
+        # vom Kleinanzeigen-CDN; kein extra Scrape-Verkehr durch den CT.
+        thumb = ""
+        if r["image_url"]:
+            thumb = (f"<img class='thumb' src='{html.escape(r['image_url'])}' "
+                     f"loading='lazy' referrerpolicy='no-referrer' alt=''>")
         rows.append(
             "<tr>"
             f"<td data-label='Zeit'>{html.escape(r['first_seen'][:16].replace('T', ' '))}</td>"
             f"<td data-label='Suche'>{html.escape(r['search_name'])}</td>"
-            f"<td data-label='Inserat'><a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
+            f"<td data-label='Inserat'>{thumb}<a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
             f"{html.escape((r['title'] or '')[:90])}</a><br><small>{html.escape(_verdict_text(r))}</small></td>"
-            f"<td data-label='Preis'>{price_str}</td><td data-label='Status'>{badge}</td>"
+            f"<td data-label='Preis'>{price_str}</td>"
+            f"<td data-label='Marktwert'>{market_str}</td>"
+            f"<td data-label='Status'>{badge}</td>"
             f"<td data-label='Feedback'>{html.escape(r['feedback'] or '')}</td>"
             "<td data-label='Bewerten'>" + "".join(
                 f"<button onclick=\"fb({r['search_id']},'{r['ad_id']}','{label}')\">{label}</button>"
                 for label in ("deal", "kein_deal", "betrug")) + "</td></tr>"
         )
-    listings_html = "".join(rows) or '<tr><td colspan=7>Keine Inserate — lege in den <a href="/einstellungen">Einstellungen</a> eine Suche an und klicke „Jetzt pollen“.</td></tr>'
+    listings_html = "".join(rows) or '<tr><td colspan=8>Keine Inserate — lege in den <a href="/einstellungen">Einstellungen</a> eine Suche an und klicke „Jetzt pollen“.</td></tr>'
     content = f"""
 <h1>📋 Inserate &amp; KI-Urteile</h1>
 <div class="chips">
@@ -482,7 +513,7 @@ Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
 <p><button onclick="reevaluate()">🔁 Gratis-Sample mit KI nachbewerten</button>
 <span class="hint">Bewertet die noch unausgewerteten Gratis-Inserate der ersten Seite (Status 🌱) nachträglich mit der KI.</span></p>
 <div id="reeval-result"></div>
-<section><table class="listings"><thead><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr></thead>
+<section><table class="listings"><thead><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Marktwert</th><th>Status</th><th>Feedback</th><th></th></tr></thead>
 <tbody>{listings_html}</tbody></table></section>
 <script>
 async function reevaluate() {{
