@@ -214,7 +214,113 @@ def api_test_openrouter():
     return {"ok": True, "detail": safe}
 
 
-# --------------------------------------------------------------- page
+# --------------------------------------------------------------- pages
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="14" fill="#17202a"/>
+<circle cx="27" cy="27" r="15" fill="none" stroke="#7ee2a0" stroke-width="6"/>
+<line x1="38" y1="38" x2="52" y2="52" stroke="#7ee2a0" stroke-width="7" stroke-linecap="round"/>
+<circle cx="27" cy="27" r="4" fill="#7ee2a0"/>
+</svg>"""
+
+
+@app.get("/favicon.svg")
+def favicon_svg():
+    from fastapi.responses import Response
+    return Response(content=FAVICON_SVG, media_type="image/svg+xml")
+
+
+@app.get("/favicon.ico")
+def favicon_ico():
+    # Browsers fall back to /favicon.ico — delivering the SVG there works in
+    # Chrome/Firefox/Safari even with an .ico path (link tags point to .svg too).
+    from fastapi.responses import Response
+    return Response(content=FAVICON_SVG, media_type="image/svg+xml")
+
+
+_PAGE_CSS = """
+:root{
+  --bg:#ffffff; --fg:#17202a; --muted:#5b6b7a; --border:#c9d4e0;
+  --card:#f4f7fa; --input:#ffffff; --accent:#137333; --accent-bg:#e6f4ea;
+  --link:#0b57d0; --danger:#b3261e;
+}
+:root[data-theme="dark"]{
+  --bg:#12151a; --fg:#e8edf2; --muted:#9aa7b4; --border:#3a434f;
+  --card:#1b2027; --input:#161a20; --accent:#7ee2a0; --accent-bg:#1c2b22;
+  --link:#8ab4ff; --danger:#ff8a80;
+}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+header{display:flex;align-items:center;gap:1.2rem;flex-wrap:wrap;
+  padding:.7rem 1.2rem;border-bottom:1px solid var(--border);background:var(--card)}
+header .brand{font-weight:700;font-size:1.05rem;text-decoration:none;color:var(--fg)}
+nav a{margin-right:1rem;text-decoration:none;color:var(--muted);font-weight:600;padding:.2rem 0}
+nav a.active{color:var(--accent);border-bottom:2px solid var(--accent)}
+header .spacer{flex:1}
+main{max-width:1200px;margin:0 auto;padding:1rem 1.2rem 2rem}
+section{border:1px solid var(--border);border-radius:8px;padding:1rem;margin:1rem 0;background:var(--card)}
+label{display:block;margin:.5rem 0 .15rem;font-weight:600}
+input,textarea{width:100%;max-width:640px;padding:.4rem;border:1px solid var(--border);
+  border-radius:6px;background:var(--input);color:var(--fg)}
+button{margin:.2rem;padding:.4rem .8rem;cursor:pointer;border:1px solid var(--border);
+  border-radius:6px;background:var(--input);color:var(--fg)}
+button:hover{border-color:var(--accent)}
+a{color:var(--link)}
+table{border-collapse:collapse;width:100%}
+td,th{border:1px solid var(--border);padding:.35rem;vertical-align:top}
+.hint{color:var(--muted);font-size:.9em}
+.chips{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
+.chip{background:var(--card);border:1px solid var(--border);border-radius:999px;padding:.3rem .8rem}
+.chip b{color:var(--accent)}
+pre{white-space:pre-wrap}
+"""
+
+_THEME_HEAD_JS = """<script>
+// Theme vor dem ersten Zeichnen setzen (kein Flackern), localStorage gewinnt,
+// sonst System-Einstellung (prefers-color-scheme).
+(function(){try{
+  var t=localStorage.getItem('dealradar-theme');
+  if(!t){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}
+  document.documentElement.dataset.theme=t;
+}catch(e){document.documentElement.dataset.theme='light';}})();
+</script>"""
+
+_THEME_BODY_JS = """<script>
+function themeLabel(){
+  var dark=document.documentElement.dataset.theme==='dark';
+  var b=document.getElementById('theme-toggle');
+  if(b){b.textContent=dark?'☀️ Hell':'🌙 Dunkel';}
+}
+function toggleTheme(){
+  var next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  document.documentElement.dataset.theme=next;
+  try{localStorage.setItem('dealradar-theme',next);}catch(e){}
+  themeLabel();
+}
+themeLabel();
+</script>"""
+
+
+def _shell(title: str, active: str, content: str) -> HTMLResponse:
+    nav_main = ' class="active"' if active == "main" else ""
+    nav_settings = ' class="active"' if active == "settings" else ""
+    return HTMLResponse(f"""<!doctype html><html lang="de"><head><meta charset=utf-8>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)} · KleinanzeigenDealRadar</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="shortcut icon" href="/favicon.ico">
+{_THEME_HEAD_JS}
+<style>{_PAGE_CSS}</style></head><body>
+<header>
+<a class="brand" href="/">🕵️ KleinanzeigenDealRadar</a>
+<nav><a href="/"{nav_main}>Hauptseite</a><a href="/einstellungen"{nav_settings}>Einstellungen</a></nav>
+<span class="spacer"></span>
+<button id="theme-toggle" onclick="toggleTheme()" title="Hell/Dunkel umschalten">🌙 Dunkel</button>
+</header>
+<main>{content}</main>
+{_THEME_BODY_JS}
+</body></html>""")
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     stats = store.stats()
@@ -235,21 +341,36 @@ def index():
                 f"<button onclick=\"fb({r['search_id']},'{r['ad_id']}','{label}')\">{label}</button>"
                 for label in ("deal", "kein_deal", "betrug")) + "</td></tr>"
         )
-    listings_html = "".join(rows) or '<tr><td colspan=7>Keine Inserate — lege oben eine Suche an und klicke „Jetzt pollen“.</td></tr>'
-    return HTMLResponse(f"""<!doctype html><meta charset=utf-8><title>KleinanzeigenDealRadar</title>
-<style>
-body{{font-family:system-ui,sans-serif;margin:1.2rem;max-width:1200px}}
-section{{border:1px solid #999;border-radius:8px;padding:1rem;margin:1rem 0}}
-label{{display:block;margin:.5rem 0 .15rem;font-weight:600}}
-input,textarea{{width:100%;max-width:640px;padding:.35rem}}
-button{{margin:.2rem;padding:.35rem .7rem;cursor:pointer}}
-table{{border-collapse:collapse;width:100%}} td,th{{border:1px solid #bbb;padding:.35rem;vertical-align:top}}
-.hint{{color:#555;font-size:.9em}} .ok{{color:#137333}} .err{{color:#b3261e}} pre{{white-space:pre-wrap}}
-</style>
-<h1>🕵️ KleinanzeigenDealRadar</h1>
-<p>{html.escape(str(stats))} · Alles wird hier eingetragen — keine .env nötig (außer als Fallback für systemd).</p>
+    listings_html = "".join(rows) or '<tr><td colspan=7>Keine Inserate — lege in den <a href="/einstellungen">Einstellungen</a> eine Suche an und klicke „Jetzt pollen“.</td></tr>'
+    content = f"""
+<h1>📋 Inserate &amp; KI-Urteile</h1>
+<div class="chips">
+<span class="chip">🔍 Suchaufträge: <b>{stats['searches']}</b></span>
+<span class="chip">📋 Inserate: <b>{stats['listings']}</b></span>
+<span class="chip">🤖 KI-geprüft: <b>{stats['judged']}</b></span>
+<span class="chip">🚨 Alarme: <b>{stats['alarmed']}</b></span>
+</div>
+<p class="hint">Suchaufträge, Keys &amp; Telegram verwaltest du unter <a href="/einstellungen">Einstellungen</a>.
+Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
+<section><table><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr>
+{listings_html}</table></section>
+<script>
+async function fb(searchId, adId, label) {{
+  await fetch('/api/feedback', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+    body: JSON.stringify({{search_id: searchId, ad_id: adId, feedback: label}})}});
+  location.reload();
+}}
+</script>"""
+    return _shell("Inserate", "main", content)
 
-<section><h2>⚙️ Einstellungen (KI + Telegram)</h2>
+
+@app.get("/einstellungen", response_class=HTMLResponse)
+def settings_page():
+    content = """
+<h1>⚙️ Einstellungen</h1>
+<p class="hint">Hier wird alles eingetragen — Suchaufträge, KI-Key und Telegram. Die <a href="/">Hauptseite</a> zeigt nur die Ergebnisse.</p>
+
+<section><h2>🤖 KI (OpenRouter) &amp; 📲 Telegram</h2>
 <div id="settings-status" class="hint">lade…</div>
 <label>OpenRouter API-Key <span class="hint">(leer lassen = behalten; wird nie im Klartext angezeigt)</span></label>
 <input id="s-key" type="password" autocomplete="off" placeholder="sk-or-…">
@@ -279,17 +400,8 @@ table{{border-collapse:collapse;width:100%}} td,th{{border:1px solid #bbb;paddin
 <div id="search-list" style="margin-top:1rem">lade…</div>
 </section>
 
-<section><h2>📋 Inserate & KI-Urteile</h2>
-<table><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr>
-{listings_html}</table></section>
-
 <script>
-async function fb(searchId, adId, label) {{
-  await fetch('/api/feedback', {{method:'POST', headers:{{'Content-Type':'application/json'}},
-    body: JSON.stringify({{search_id: searchId, ad_id: adId, feedback: label}})}});
-  location.reload();
-}}
-function showSettings(s) {{
+function showSettings(s) {
   document.getElementById('settings-status').innerHTML =
     'OpenRouter-Key: ' + (s.openrouter_api_key.configured ? '✅ gesetzt ' + s.openrouter_api_key.hint : '❌ fehlt') +
     ' · Telegram: ' + (s.telegram_bot_token.configured ? '✅ ' + s.telegram_bot_token.hint : '❌ fehlt') +
@@ -298,31 +410,31 @@ function showSettings(s) {{
   document.getElementById('s-tg-chat').value = s.telegram_chat_id || '';
   document.getElementById('s-key').placeholder = s.openrouter_api_key.configured ? 'Behalten (' + s.openrouter_api_key.hint + ')' : 'sk-or-…';
   document.getElementById('s-tg-token').placeholder = s.telegram_bot_token.configured ? 'Behalten (' + s.telegram_bot_token.hint + ')' : 'Token von @BotFather';
-}}
-async function loadSettings() {{ showSettings(await (await fetch('/api/settings')).json()); }}
-async function saveSettings(extra) {{
-  const body = {{openrouter_model: document.getElementById('s-model').value,
+}
+async function loadSettings() { showSettings(await (await fetch('/api/settings')).json()); }
+async function saveSettings(extra) {
+  const body = {openrouter_model: document.getElementById('s-model').value,
     telegram_chat_id: document.getElementById('s-tg-chat').value,
     openrouter_api_key: document.getElementById('s-key').value,
-    telegram_bot_token: document.getElementById('s-tg-token').value, ...(extra || {{}})}};
-  const r = await (await fetch('/api/settings', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}})).json();
+    telegram_bot_token: document.getElementById('s-tg-token').value, ...(extra || {})};
+  const r = await (await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
   document.getElementById('s-key').value = ''; document.getElementById('s-tg-token').value = '';
   showSettings(r.settings);
   document.getElementById('settings-result').textContent = 'Gespeichert.';
-}}
-async function clearSecrets() {{ saveSettings({{clear: ['openrouter_api_key','telegram_bot_token']}}); }}
-async function testTelegram() {{
-  const r = await (await fetch('/api/settings/test-telegram', {{method:'POST'}})).json();
+}
+async function clearSecrets() { saveSettings({clear: ['openrouter_api_key','telegram_bot_token']}); }
+async function testTelegram() {
+  const r = await (await fetch('/api/settings/test-telegram', {method:'POST'})).json();
   document.getElementById('settings-result').textContent = r.ok ? '✅ Telegram-Testnachricht gesendet.' : '❌ ' + r.error;
-}}
-async function testOpenRouter() {{
-  const r = await (await fetch('/api/settings/test-openrouter', {{method:'POST'}})).json();
+}
+async function testOpenRouter() {
+  const r = await (await fetch('/api/settings/test-openrouter', {method:'POST'})).json();
   document.getElementById('settings-result').textContent = r.ok ? '✅ Key gültig: ' + JSON.stringify(r.detail) : '❌ ' + r.error;
-}}
-async function loadSearches() {{
+}
+async function loadSearches() {
   const list = await (await fetch('/api/searches')).json();
   document.getElementById('search-list').innerHTML = list.length ? list.map(s =>
-    '<div style="border-top:1px solid #ccc;padding:.5rem 0"><b>' + escapeHtml(s.name) + '</b> ' +
+    '<div style="border-top:1px solid var(--border);padding:.5rem 0"><b>' + escapeHtml(s.name) + '</b> ' +
     (s.enabled ? '🟢 aktiv' : '⚪ pausiert') + ' · ' + escapeHtml(s.url) +
     '<br><small>Variants: ' + escapeHtml((s.variants||[]).map(v=>v.name).join(', ') || '—') +
     ' · Schwelle −' + Math.round(s.discount_threshold*100) + '% · alle ' + s.poll_minutes + ' min · ' +
@@ -333,19 +445,19 @@ async function loadSearches() {{
     '<button onclick="deleteSearch(' + s.id + ')">🗑 Löschen</button></div>').join('')
     : '<p class="hint">Noch keine Suchaufträge — oben eintragen und speichern.</p>';
   window._searches = list;
-}}
-function escapeHtml(x) {{ const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }}
-async function saveSearch() {{
-  const body = {{name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
+}
+function escapeHtml(x) { const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }
+async function saveSearch() {
+  const body = {name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
     poll_minutes: document.getElementById('q-poll').value,
     discount_threshold: (document.getElementById('q-discount').value || 25) / 100,
     exclude_keywords: document.getElementById('q-exclude').value,
-    variants: document.getElementById('q-variants').value}};
-  const r = await (await fetch('/api/searches', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}})).json();
-  if (!r.ok) {{ alert(r.error || 'Fehler'); return; }}
+    variants: document.getElementById('q-variants').value};
+  const r = await (await fetch('/api/searches', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
+  if (!r.ok) { alert(r.error || 'Fehler'); return; }
   loadSearches();
-}}
-function editSearch(id) {{
+}
+function editSearch(id) {
   const s = window._searches.find(x => x.id === id); if (!s) return;
   document.getElementById('q-name').value = s.name;
   document.getElementById('q-url').value = s.url;
@@ -353,19 +465,20 @@ function editSearch(id) {{
   document.getElementById('q-discount').value = Math.round(s.discount_threshold * 100);
   document.getElementById('q-exclude').value = (s.exclude_keywords||[]).join(', ');
   document.getElementById('q-variants').value = (s.variants||[]).map(v => v.name + ': ' + (v.keywords||[]).join(', ')).join('\\n');
-  window.scrollTo({{top: 0, behavior: 'smooth'}});
-}}
-async function toggleSearch(id, enabled) {{
-  await fetch('/api/searches/' + id + '/enabled', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{enabled}}) }});
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+async function toggleSearch(id, enabled) {
+  await fetch('/api/searches/' + id + '/enabled', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled}) });
   loadSearches();
-}}
-async function deleteSearch(id) {{
+}
+async function deleteSearch(id) {
   if (!confirm('Suche inkl. ihrer Inserate löschen?')) return;
-  await fetch('/api/searches/' + id, {{method:'DELETE'}}); loadSearches();
-}}
-async function pollNow(id) {{
-  const r = await (await fetch('/api/searches/' + id + '/poll-now', {{method:'POST'}})).json();
+  await fetch('/api/searches/' + id, {method:'DELETE'}); loadSearches();
+}
+async function pollNow(id) {
+  const r = await (await fetch('/api/searches/' + id + '/poll-now', {method:'POST'})).json();
   alert(r.hint || 'gestartet'); setTimeout(() => location.reload(), 35000);
-}}
+}
 loadSettings(); loadSearches();
-</script>""")
+</script>"""
+    return _shell("Einstellungen", "settings", content)

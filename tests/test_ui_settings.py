@@ -86,8 +86,24 @@ def test_search_crud_via_api():
     assert client.get("/api/searches").json() == []
 
 
-def test_index_page_has_all_ui_sections():
-    html = client.get("/").text
-    for marker in ("Einstellungen", "OpenRouter", "Telegram", "Suchaufträge",
-                   "Modell-Varianten", "Jetzt pollen", "Inserate"):
-        assert marker in html, marker
+def test_pages_split_and_favicon_and_theme():
+    main_html = client.get("/").text
+    # Hauptseite: nur Inserate + Nav, KEINE Formulare (nicht erschlagen)
+    for marker in ("Inserate", "Hauptseite", "Einstellungen", "theme-toggle",
+                   'rel="icon"', "/favicon.svg", "data-theme", "dealradar-theme"):
+        assert marker in main_html, marker
+    assert "OpenRouter API-Key" not in main_html
+    assert 'id="q-name"' not in main_html
+
+    # Einstellungsseite: Keys/Telegram + Suchauftrag-Formulare
+    settings_html = client.get("/einstellungen").text
+    for marker in ("OpenRouter", "Telegram", "Suchaufträge", "Modell-Varianten",
+                   "Jetzt pollen", 'id="s-key"', 'id="q-name"'):
+        assert marker in settings_html, marker
+    assert "Inserate &amp; KI-Urteile" not in settings_html
+
+    # Favicon wird ausgeliefert (Tab/Adresleiste)
+    svg = client.get("/favicon.svg")
+    assert svg.status_code == 200 and "<svg" in svg.text
+    ico = client.get("/favicon.ico")
+    assert ico.status_code == 200 and "<svg" in ico.text
