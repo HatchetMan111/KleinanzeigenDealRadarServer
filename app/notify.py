@@ -61,6 +61,14 @@ def format_caption(*, title, url, price_eur, median_eur, discount_pct,
     if verdict.get("condition_notes"):
         lines.append(f"🧾 {esc(verdict['condition_notes'][:160])}")
     lines.append(f'<a href="{esc(url)}">Inserat öffnen →</a>')
+    # Kleinanzeigens Android-App reklamiert per assetlinks ALLE https-Links
+    # auf www.kleinanzeigen.de für sich (handle_all_urls) und landet dabei
+    # oft auf der Startseite statt beim Inserat. Der http-Link wird von der
+    # App-Zuordnung nicht erfasst und landet im Browser; die Klartext-URL
+    # lässt sich zusätzlich lange drücken -> "Im Browser öffnen"/kopieren.
+    http_url = url.replace("https://", "http://", 1) if url.startswith("https://") else url
+    lines.append(f'🌐 Falls die App falsch landet: <a href="{esc(http_url)}">im Browser öffnen</a>')
+    lines.append(f"<code>{esc(url)}</code>")
     return "\n".join(lines)[:1000]
 
 

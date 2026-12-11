@@ -66,6 +66,18 @@ def test_free_caption_without_median():
     assert "KOSTENLOS" in cap and "150" in cap
 
 
+def test_caption_has_browser_fallback_link():
+    # Kleinanzeigen-App reklamiert alle https-Links (assetlinks) und landet
+    # oft falsch -> http-Variante + Klartext-URL als Ausweichweg mitschicken
+    url = "https://www.kleinanzeigen.de/s-anzeige/x/123-1-1"
+    cap = format_caption(title="Rad", url=url, price_eur=100.0, median_eur=200.0,
+                         discount_pct=0.5, verdict={"score": 80, "reasons": []},
+                         location=None)
+    assert f'href="http://www.kleinanzeigen.de/s-anzeige/x/123-1-1"' in cap
+    assert f"<code>{url}</code>" in cap
+    assert "im Browser öffnen" in cap
+
+
 def test_migration_from_old_schema(tmp_path):
     import sqlite3
     db = tmp_path / "old.db"
