@@ -102,10 +102,10 @@ def api_stats():
     return store.stats()
 
 
-def _run_re_evaluate(search_id, limit):
+def _run_re_evaluate(search_id, limit, mode="free_value"):
     from .service import re_evaluate_listings  # late import
     try:
-        re_evaluate_listings(store, search_id=search_id, limit=limit)
+        re_evaluate_listings(store, search_id=search_id, limit=limit, mode=mode)
     except Exception:  # noqa: BLE001 - background job must not kill the API
         pass
 
@@ -120,7 +120,10 @@ async def api_re_evaluate(req: Request):
         body = {}
     search_id = body.get("search_id")
     limit = int(body.get("limit") or 50)
-    threading.Thread(target=_run_re_evaluate, args=(search_id, limit), daemon=True).start()
+    mode_raw = body.get("mode")
+    mode = None if mode_raw == "any" else (
+        mode_raw if mode_raw in ("free_value", "deal") else "free_value")
+    threading.Thread(target=_run_re_evaluate, args=(search_id, limit, mode), daemon=True).start()
     return {"ok": True, "started": True,
             "hint": "Nachbewertung läuft im Hintergrund (KI-Calls dauern) — Seite in 1–2 Min. neu laden."}
 
@@ -492,22 +495,27 @@ def index():
         except ValueError:
             verdict_obj = {}
         est = verdict_obj.get("estimated_value_eur") or 0
-        if is_free and est:
+        is_wanted = "wanted" in r.keys() and bool(r["wanted"])
+        if is_wanted:
+            market_str = "—"
+        elif est:
+            # Per-Item-Schaetzung der KI — genauer als der Gruppen-Median,
+            # der heterogene Inserate (z. B. alter Xeon-PC vs. Server) vermischt
             market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
         elif r["median_eur"]:
             market_str = f"Ø {r['median_eur']:.0f} € <span class='hint'>(Median)</span>"
         else:
             # Live-Median aus den gesammelten Preisen — zeigt den Marktwert
             # auch bei seeded Einträgen (noch kein gespeicherter Median).
+            # Spanne + Stichprobe zeigen, wenn der Median grob ist.
             key = (r["search_id"], r["variant"])
             if key not in median_cache:
-                median_cache[key] = store.variant_median(
-                    r["search_id"], r["variant"], exclude_ad_id=None)
-            med, n_samples = median_cache[key]
+                median_cache[key] = store.variant_stats(r["search_id"], r["variant"])
+            med, n_samples, mn, mx = median_cache[key]
             if med and n_samples >= 3:
                 market_str = f"Ø {med:.0f} € <span class='hint'>(Median)</span>"
-            elif est:
-                market_str = f"ca. {est:.0f} € <span class='hint'>(geschätzt)</span>"
+                if mn is not None and mx is not None and mx >= 3 * max(mn, 1) and mx - mn >= 150:
+                    market_str += f"<br><span class='hint'>Spanne {mn:.0f}–{mx:.0f} € · n={n_samples}</span>"
             else:
                 market_str = "—"
         # Foto per Hotlink (kein Server-Download!): Browser laedt lazy direkt
@@ -516,11 +524,12 @@ def index():
         if r["image_url"]:
             thumb = (f"<img class='thumb' src='{html.escape(r['image_url'])}' "
                      f"loading='lazy' referrerpolicy='no-referrer' alt=''>")
+        wanted_badge = "<span class='hint'>🔍 Wanted – kein Angebot</span> " if is_wanted else ""
         rows.append(
             "<tr>"
             f"<td data-label='Zeit'>{html.escape(r['first_seen'][:16].replace('T', ' '))}</td>"
             f"<td data-label='Suche'>{html.escape(r['search_name'])}</td>"
-            f"<td data-label='Inserat'>{thumb}<a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
+            f"<td data-label='Inserat'>{thumb}{wanted_badge}<a href='{html.escape(r['url'] or '')}' target='_blank' rel='noopener'>"
             f"{html.escape((r['title'] or '')[:90])}</a><br><small>{html.escape(_verdict_text(r))}</small></td>"
             f"<td data-label='Preis'>{price_str}</td>"
             f"<td data-label='Marktwert'>{market_str}</td>"
@@ -541,8 +550,8 @@ def index():
 </div>
 <p class="hint"><a href="/suchauftraege">Suchaufträge</a> anlegen &amp; verwalten · Keys &amp; Telegram unter <a href="/einstellungen">Einstellungen</a>.
 Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
-<p><button onclick="reevaluate()">🔁 Gratis-Sample mit KI nachbewerten</button>
-<span class="hint">Bewertet die noch unausgewerteten Gratis-Inserate der ersten Seite (Status 🌱) nachträglich mit der KI.</span></p>
+<p><button onclick="reevaluate()">🔁 Sample mit KI nachbewerten</button>
+<span class="hint">Bewertet die noch unausgewerteten Inserate der ersten Seite (Status 🌱) nachträglich mit der KI — Gratis-Wertschätzung und Deal-Bewertung pro Inserat.</span></p>
 <div id="reeval-result"></div>
 <section><table class="listings"><thead><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Marktwert</th><th>Status</th><th>Feedback</th><th></th></tr></thead>
 <tbody>{listings_html}</tbody></table></section>
@@ -552,7 +561,7 @@ async function reevaluate() {{
   el.innerHTML = '<span class="hint">⏳ Nachbewertung startet …</span>';
   try {{
     const r = await (await fetch('/api/listings/re-evaluate', {{method:'POST',
-      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{}})}})).json();
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{mode:'any', limit:50}})}})).json();
     el.innerHTML = r.ok
       ? '⏳ ' + escapeHtmlMain(r.hint || 'läuft …')
       : '❌ ' + escapeHtmlMain(r.error || 'Fehler');

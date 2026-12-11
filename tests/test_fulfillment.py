@@ -31,6 +31,56 @@ def test_variant_median_without_variants_uses_overall_median(tmp_path):
     assert n2 == 4 and med2 == 134.5
 
 
+def test_wanted_detection_and_median_exclusion(tmp_path):
+    from app.parser import Listing, is_wanted
+    assert is_wanted("Suche ausgemusterten PC / Workstation")
+    assert is_wanted("Suche: Fahrrad")
+    assert is_wanted("Gaming PC gesucht")
+    assert is_wanted("HP Z420", "Ich suche einen PC fürs Büro")
+    assert not is_wanted("HP Z420 Workstation zu verkaufen")
+
+    store = Store(tmp_path / "w.db")
+    sid = store.upsert_search({"name": "Pcs", "url": "https://example.invalid/p"})
+    def mk(ad_id, price, wanted=False):
+        return Listing(ad_id=ad_id, title="Suche PC" if wanted else f"PC {ad_id}",
+                       url=f"https://x/{ad_id}", price_text=f"{price} €",
+                       price_eur=float(price), negotiable=False,
+                       location="97993 Creglingen", posted_hint=None,
+                       description="", image_url=None, wanted=wanted)
+    for i, p in enumerate([100, 120, 140]):
+        store.record_listing(sid, mk(str(i), p), None)
+    store.record_listing(sid, mk("99", 9999, wanted=True), None)  # darf Median nicht ziehen
+    med, n, mn, mx = store.variant_stats(sid, None)
+    assert (med, n, mn, mx) == (120.0, 3, 100.0, 140.0)
+    med2, _ = store.variant_median(sid, None)
+    assert med2 == 120.0
+
+
+def test_re_evaluate_deal_seeded_with_mode_any(tmp_path, monkeypatch):
+    import app.service as service
+    from app.parser import Listing
+    store = Store(tmp_path / "rd.db")
+    sid = store.upsert_search({"name": "Pcs", "url": "https://example.invalid/p",
+                               "mode": "deal"})
+    store.record_listing(sid, Listing(
+        ad_id="5", title="HP Z420", url="https://x/5", price_text="45 €",
+        price_eur=45.0, negotiable=False, location="97993 Creglingen",
+        posted_hint=None, description="", image_url=None), None)
+    store.set_verdict(sid, "5", status="seeded", median_eur=None,
+                      discount_pct=None, score=None, verdict=None)
+    # Default (free_value) fasst Deal-Seeded nicht an
+    assert service.re_evaluate_listings(store)["checked"] == 0
+
+    def fake_judge(store_, row, listing, variant):
+        store_.set_verdict(row["id"], listing.ad_id, status="judged",
+                           median_eur=200.0, discount_pct=0.77, score=80,
+                           verdict={"score": 80, "estimated_value_eur": 110})
+        return {"outcome": "judged"}
+    monkeypatch.setattr(service, "judge_and_maybe_notify", fake_judge)
+    counts = service.re_evaluate_listings(store, mode=None)
+    assert counts["checked"] == 1 and counts["judged"] == 1
+
+
 def test_parser_shipping_flag_on_live_fixture():
     listings = parse_search_page(FIXTURE.read_text(encoding="utf-8"))
     assert any(l.shipping for l in listings)

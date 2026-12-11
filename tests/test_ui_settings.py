@@ -118,6 +118,12 @@ def test_pages_split_and_favicon_and_theme():
                                   discount_pct=1.0, score=72,
                                   verdict={"score": 72, "good_deal": True,
                                            "estimated_value_eur": 90})
+    # Wanted-Anzeige: wird als solche markiert, ohne Marktwert
+    main_module.store.record_listing(sid, Listing(
+        ad_id="777", title="Suche ausgemusterten PC", url="https://example.invalid/777",
+        price_text=None, price_eur=None, negotiable=False,
+        location="97993 Creglingen", posted_hint="Heute",
+        description="Ich suche einen PC", image_url=None, wanted=True), None)
 
     main_html = client.get("/").text
     # Hauptseite: nur Inserate + Nav, KEINE Formulare (nicht erschlagen)
@@ -128,7 +134,7 @@ def test_pages_split_and_favicon_and_theme():
                    'name="theme-color"',
                    # Marktwert-Spalte + Foto-Hotlink + Gratis-Anzeige
                    "Marktwert", "data-label='Marktwert'", "class='thumb'",
-                   "Kostenlos", "ca. 90 €", "Ø 120 €"):
+                   "Kostenlos", "ca. 90 €", "Ø 120 €", "Wanted – kein Angebot"):
         assert marker in main_html, marker
     assert "OpenRouter API-Key" not in main_html
     assert 'id="q-name"' not in main_html

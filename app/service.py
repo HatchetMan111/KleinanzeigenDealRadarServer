@@ -299,6 +299,16 @@ def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
     mode = search_row["mode"] if "mode" in search_row.keys() else "deal"
     min_value = float(search_row["min_value_eur"]) if "min_value_eur" in search_row.keys() else 40.0
 
+    # Wanted-Anzeigen ("Suche …") sind Käufer, keine Angebote — nie ein Deal
+    # und nie Teil der Preis-Basis.
+    if listing.wanted:
+        store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
+                          median_eur=None, discount_pct=None, score=None,
+                          verdict={"prefilter": "Wanted-Anzeige (kein Angebot)",
+                                   "mode": mode})
+        return {"outcome": "rejected", "reason": "wanted_ad", "discount": None,
+                "median": None, "mode": mode}
+
     # Erfüllung zuerst: „nur Versand“ / Abhol-Umkreis gilt für beide Modi
     fulfillment = search_row["fulfillment"] if "fulfillment" in search_row.keys() else "any"
     radius_km = int(search_row["radius_km"]) if "radius_km" in search_row.keys() else 25
@@ -428,13 +438,14 @@ def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
 
 
 def re_evaluate_listings(store: Store, search_id: int | None = None,
-                         limit: int = 50) -> dict:
-    """Run seeded free_value listings through the normal judge pipeline.
+                         limit: int = 50, mode: str | None = "free_value") -> dict:
+    """Run seeded listings through the normal judge pipeline.
 
     Background-job friendly: caller (API) runs this in a thread, since LLM
-    calls can take a while. Returns outcome counters.
+    calls can take a while. Returns outcome counters. mode=None evaluates
+    seeded listings of ALL searches (deal samples get a per-item estimate).
     """
-    rows = store.seeded_candidates(limit=limit, search_id=search_id)
+    rows = store.seeded_candidates(limit=limit, search_id=search_id, mode=mode)
     counts = {"checked": len(rows), "judged": 0, "alarmed": 0,
               "rejected": 0, "errors": 0}
     for row in rows:
@@ -448,7 +459,8 @@ def re_evaluate_listings(store: Store, search_id: int | None = None,
             posted_hint=None, description=row["description"],
             image_url=row["image_url"],
             shipping=bool(row["shipping"]) if "shipping" in row.keys() else False,
-            distance_km=row["distance_km"] if "distance_km" in row.keys() else None)
+            distance_km=row["distance_km"] if "distance_km" in row.keys() else None,
+            wanted=bool(row["wanted"]) if "wanted" in row.keys() else False)
         outcome = judge_and_maybe_notify(store, srow, listing, row["variant"])
         key = outcome.get("outcome")
         if key in counts:

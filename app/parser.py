@@ -33,7 +33,20 @@ class Listing:
     description: str | None
     image_url: str | None
     shipping: bool = False          # Karte zeigt „Versand möglich“
+    wanted: bool = False            # "Suche …"-Anzeige (Käufer sucht, kein Angebot)
     distance_km: float | None = None  # aus „(ca. 25 km)“ hinter dem Ort, wenn Umkreis-Suche
+
+
+WANTED_RE = re.compile(r"^\s*(suche|gesucht)\b|\bgesucht\s*$", re.IGNORECASE)
+
+
+def is_wanted(title: str | None, description: str | None = None) -> bool:
+    """Wanted ads ('Suche ausgemusterten PC') are buyers, not offers — they
+    must not count as deals nor pollute price medians."""
+    if title and WANTED_RE.search(title):
+        return True
+    desc = (description or "").strip().lower()
+    return desc.startswith("ich suche")
 
 
 def parse_price(text: str | None) -> tuple[float | None, bool]:
@@ -145,6 +158,7 @@ def parse_search_page(html: str) -> list[Listing]:
             image_url=ld.get("contentUrl"),
             shipping=shipping,
             distance_km=distance_km,
+            wanted=is_wanted(title, ld.get("description")),
         ))
     return listings
 

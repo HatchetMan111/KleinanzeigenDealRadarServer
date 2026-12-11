@@ -51,6 +51,7 @@ class Store:
                 location TEXT, image_url TEXT, description TEXT,
                 variant TEXT, status TEXT NOT NULL DEFAULT 'seen',
                 shipping INTEGER NOT NULL DEFAULT 0, distance_km REAL,
+                wanted INTEGER NOT NULL DEFAULT 0,
                 median_eur REAL, discount_pct REAL, score INTEGER,
                 verdict_json TEXT, notified INTEGER NOT NULL DEFAULT 0,
                 feedback TEXT,
@@ -75,9 +76,15 @@ class Store:
             "ALTER TABLE searches ADD COLUMN radius_km INTEGER NOT NULL DEFAULT 25",
             "ALTER TABLE listings ADD COLUMN shipping INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE listings ADD COLUMN distance_km REAL",
+            "ALTER TABLE listings ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0",
         ):
             if stmt.split()[5] not in cols:  # ALTER TABLE searches ADD COLUMN <name> …
                 self.db.execute(stmt)
+        if "wanted" not in cols:
+            self.db.execute(
+                "UPDATE listings SET wanted=1 WHERE "
+                "lower(trim(title)) LIKE 'suche %' OR lower(trim(title)) LIKE 'suche:%' "
+                "OR lower(trim(title)) LIKE 'gesucht%' OR lower(trim(title)) LIKE '% gesucht'")
         self.db.commit()
 
     # -- meta (one-time flags, z. B. nativer Suchauftrag schon angelegt) --
@@ -161,24 +168,25 @@ class Store:
         if row is None:
             self.db.execute(
                 """INSERT INTO listings (search_id,ad_id,title,url,price_eur,negotiable,
-                       location,image_url,description,variant,shipping,distance_km,
+                       location,image_url,description,variant,shipping,distance_km,wanted,
                        first_seen,last_seen)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (search_id, l.ad_id, l.title, l.url, l.price_eur,
                  1 if l.negotiable else 0, l.location, l.image_url,
                  l.description, variant, 1 if l.shipping else 0, l.distance_km,
-                 now, now),
+                 1 if l.wanted else 0, now, now),
             )
             is_new = True
         else:
             self.db.execute(
                 """UPDATE listings SET title=?,price_eur=?,negotiable=?,location=?,
-                       image_url=?,description=?,variant=?,shipping=?,distance_km=?,
+                       image_url=?,description=?,variant=?,shipping=?,distance_km=?,wanted=?,
                        last_seen=?
                    WHERE search_id=? AND ad_id=?""",
                 (l.title, l.price_eur, 1 if l.negotiable else 0, l.location,
                  l.image_url, l.description, variant,
-                 1 if l.shipping else 0, l.distance_km, now, search_id, l.ad_id),
+                 1 if l.shipping else 0, l.distance_km, 1 if l.wanted else 0,
+                 now, search_id, l.ad_id),
             )
             is_new = False
         if l.price_eur is not None and (row is None or row["price_eur"] != l.price_eur):
@@ -189,43 +197,55 @@ class Store:
         self.db.commit()
         return is_new
 
-    def variant_median(self, search_id: int, variant: str | None,
-                       days: int = 30, exclude_ad_id: str | None = None) -> tuple[float | None, int]:
-        """Median of latest known prices of distinct ads of this variant.
+    def _value_set(self, search_id: int, variant: str | None,
+                   days: int = 30, exclude_ad_id: str | None = None) -> list[float]:
+        """Price values forming the comparison set for a listing.
 
-        variant=None -> conservative fallback used for listings whose variant
-        could not be determined: the *cheapest* variant median (so an
-        unlabelled expensive-model listing never looks like a fake deal).
+        Wanted ads ('Suche …') are excluded — they are buyers, not offers,
+        and would pollute every median. Selection:
+        - variant given            -> prices of that variant
+        - no variants in this search -> all prices (overall median)
+        - variant unknown, search has variants -> prices of the cheapest
+          variant with >=3 samples (conservative: no fake deals for the
+          expensive variant when the listing doesn't name its model)
         """
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
         def query(var_clause: str, params: tuple):
             sql = (f"SELECT price_eur FROM listings WHERE search_id=? AND price_eur IS NOT NULL "
-                   f"AND first_seen >= ? {var_clause} AND ad_id IS NOT ?")
-            vals = [r["price_eur"] for r in self.db.execute(sql, (search_id, since, *params, exclude_ad_id))]
-            return vals
+                   f"AND wanted=0 AND first_seen >= ? {var_clause} AND ad_id IS NOT ?")
+            return [r["price_eur"] for r in self.db.execute(
+                sql, (search_id, since, *params, exclude_ad_id))]
 
         if variant:
-            vals = query("AND variant=?", (variant,))
-            return (statistics.median(vals), len(vals)) if vals else (None, 0)
-        # variant=None hat zwei Bedeutungen:
-        # (a) Suche OHNE Varianten definiert -> Gesamt-Median aller Preise.
-        #     (Fehlte bisher: solche Suchen bekamen nie einen Median und
-        #     wurden nie bewertet — z. B. eine freie "Pcs"-Suche.)
-        # (b) Suche MIT Varianten, Listing ohne Treffer -> konservativ der
-        #     billigste Varianten-Median (kein Fake-Deal für teure Modelle).
+            return query("AND variant=?", (variant,))
         distinct = [r["variant"] for r in self.db.execute(
             "SELECT DISTINCT variant FROM listings WHERE search_id=? AND variant IS NOT NULL",
             (search_id,),
         )]
         if not distinct:
-            vals = query("", ())
-            return (statistics.median(vals), len(vals)) if vals else (None, 0)
-        medians = []
+            return query("", ())
+        best: list[float] | None = None
         for var in distinct:
             v = query("AND variant=?", (var,))
-            if len(v) >= 3:
-                medians.append(statistics.median(v))
-        return (min(medians), len(medians)) if medians else (None, 0)
+            if len(v) >= 3 and (best is None or statistics.median(v) < statistics.median(best)):
+                best = v
+        return best or []
+
+    def variant_median(self, search_id: int, variant: str | None,
+                       days: int = 30, exclude_ad_id: str | None = None) -> tuple[float | None, int]:
+        """(median, sample_count) of the comparison set for this listing."""
+        vals = self._value_set(search_id, variant, days, exclude_ad_id)
+        return (statistics.median(vals), len(vals)) if vals else (None, 0)
+
+    def variant_stats(self, search_id: int, variant: str | None,
+                      days: int = 30) -> tuple[float | None, int, float | None, float | None]:
+        """(median, n, min, max) for display — the spread shows when a single
+        median is a crude summary (e.g. 45 € office PC vs 2.199 € server)."""
+        vals = self._value_set(search_id, variant, days, None)
+        if not vals:
+            return (None, 0, None, None)
+        return (statistics.median(vals), len(vals), min(vals), max(vals))
 
     def set_verdict(self, search_id: int, ad_id: str, *, status: str,
                     median_eur: float | None, discount_pct: float | None,
@@ -245,20 +265,23 @@ class Store:
                JOIN searches s ON s.id=l.search_id
                ORDER BY l.first_seen DESC LIMIT ?""", (limit,)))
 
-    def seeded_candidates(self, limit: int = 50, search_id: int | None = None) -> list[sqlite3.Row]:
+    def seeded_candidates(self, limit: int = 50, search_id: int | None = None,
+                          mode: str | None = "free_value") -> list[sqlite3.Row]:
         """Seeded listings of free_value searches (for the re-evaluate button).
 
         Seeded rows were never judged — for free searches that means the
         first-page sample just sits there; re-evaluating pushes them through
         the normal pipeline (prefilter + LLM) exactly once."""
         sql = ("SELECT l.* FROM listings l JOIN searches s ON s.id=l.search_id "
-               "WHERE l.status='seeded' AND s.mode='free_value'")
-        params: tuple = ()
+               "WHERE l.status='seeded'")
+        params: list = []
+        if mode:
+            sql += " AND s.mode=?"
+            params.append(mode)
         if search_id:
             sql += " AND l.search_id=?"
-            params = (search_id,)
-        sql += " ORDER BY l.first_seen ASC LIMIT ?"
-        return list(self.db.execute(sql, (*params, limit)))
+            params.append(search_id)
+        return list(self.db.execute(sql + " ORDER BY l.first_seen ASC LIMIT ?", (*params, limit)))
 
     def unjudged_candidates(self, limit: int = 30) -> list[sqlite3.Row]:
         return list(self.db.execute(

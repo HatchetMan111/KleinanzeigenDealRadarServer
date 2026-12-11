@@ -182,8 +182,11 @@ def judge_listing(*, title, description, price_eur, median_eur, discount_pct,
     else:
         system = (
             "Du bewertest ein Kleinanzeigen-Inserat auf Deal-Qualität. " + common +
-            " Der Marktmedian wird dir als Fakt gegeben — erfinde KEINEN eigenen Marktpreis "
-            "(estimated_value_eur einfach auf den Median setzen). "
+            " Der Marktmedian wird dir als Fakt gegeben und bestimmt den Preisvorteil (discount) — "
+            "er gilt für die ganze Vergleichsgruppe und ist für ein einzelnes Inserat oft grob "
+            "(z. B. alter Xeon-PC neben neuem i7-PC mit starker GPU). estimated_value_eur: schätze "
+            "zusätzlich den realistischen Marktwert DIESES konkreten Inserats aus Konfiguration, "
+            "Zustand und Fotos — unabhängig vom Median. "
             "score: Preisvorteil gegenüber Median + Zustand + Vollständigkeit (OVP/Zubehör) "
             "minus Defekte/Risiken. good_deal=true nur bei echtem Schnäppchen in gutem Zustand."
         )
