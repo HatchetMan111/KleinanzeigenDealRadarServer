@@ -17,10 +17,12 @@ msg_info "Stelle sicher, dass DNS funktioniert"
 for _ in 1 2 3; do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done
 
 msg_info "Installiere Pakete (Python, Chromium-Abhängigkeiten)"
+# libatomic1 ist Pflicht: Playwrights Treiber-Node startet sonst gar nicht
+# (sonst stoppt schon `playwright install` mit Exit 127).
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  python3 python3-venv python3-pip sqlite3 curl ca-certificates >/dev/null
+  python3 python3-venv python3-pip sqlite3 curl ca-certificates libatomic1 >/dev/null
 
 msg_info "Lege Nutzer $APP_USER an"
 if ! id "$APP_USER" >/dev/null 2>&1; then

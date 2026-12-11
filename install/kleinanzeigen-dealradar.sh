@@ -65,7 +65,9 @@ INNER_PATH="$SRC_DIR/install/kleinanzeigen-dealradar-inner.sh"
 CT_EXISTS=0
 if [ -z "$CT_ID" ]; then
   # Resume: vorhandenen DealRadar-CT wiederverwenden statt einen zweiten zu erstellen
-  CT_ID="$(pct list 2>/dev/null | awk '$4=="kleinanzeigen-dealradar" {print $1; exit}')"
+  # ACHTUNG: Spaltennummern nicht verwenden — die Lock-Spalte ist oft leer und
+  # awk kollabiert sie, sodass der Name mal in $3, mal in $4 steht. Zeilen-Suche:
+  CT_ID="$(pct list 2>/dev/null | awk '/kleinanzeigen-dealradar/ {print $1; exit}')"
   if [ -n "$CT_ID" ]; then
     CT_EXISTS=1
     echo "ℹ Vorhandener CT $CT_ID (kleinanzeigen-dealradar) gefunden — wird wiederverwendet (Resume)"
