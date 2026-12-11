@@ -235,6 +235,21 @@ class Store:
                JOIN searches s ON s.id=l.search_id
                ORDER BY l.first_seen DESC LIMIT ?""", (limit,)))
 
+    def seeded_candidates(self, limit: int = 50, search_id: int | None = None) -> list[sqlite3.Row]:
+        """Seeded listings of free_value searches (for the re-evaluate button).
+
+        Seeded rows were never judged — for free searches that means the
+        first-page sample just sits there; re-evaluating pushes them through
+        the normal pipeline (prefilter + LLM) exactly once."""
+        sql = ("SELECT l.* FROM listings l JOIN searches s ON s.id=l.search_id "
+               "WHERE l.status='seeded' AND s.mode='free_value'")
+        params: tuple = ()
+        if search_id:
+            sql += " AND l.search_id=?"
+            params = (search_id,)
+        sql += " ORDER BY l.first_seen ASC LIMIT ?"
+        return list(self.db.execute(sql, (*params, limit)))
+
     def unjudged_candidates(self, limit: int = 30) -> list[sqlite3.Row]:
         return list(self.db.execute(
             """SELECT l.*, s.name AS search_name FROM listings l

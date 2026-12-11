@@ -33,6 +33,64 @@ Erster Poll einer Suche seedet nur das Markt-Sample (kein Alarm). Web-UI (:8796,
 
 > ⚠️ Kleinanzeigen-AGB verbieten automatisierten Zugriff. Das ist maßvoller privater Gebrauch auf eigenes Risiko; Account-/IP-Sperren sind möglich. Niedrige Frequenz + Heimanschluss erforderlich.
 
+## Einrichtung Schritt für Schritt (Web-UI)
+
+Alles wird in der Web-UI eingetragen — keine Dateien editieren, kein Neustart nötig. Reihenfolge: erst KI + Telegram einrichten, dann Suchaufträge anlegen.
+
+### 1. KI einrichten (OpenRouter)
+
+1. Auf [openrouter.ai](https://openrouter.ai) registrieren, Guthaben aufladen (wenige $ reichen; der Standardtarif kostet Bruchteile von Cent pro Bewertung).
+2. Unter **Keys** einen API-Key erzeugen.
+3. In der UI unter **Einstellungen → OpenRouter API-Key** eintragen, **Modell** wählen (Default: `google/gemini-2.5-flash-lite` — günstig, kann Text + Fotos bewerten; kostenlose Modelle gehen auch, schätzen aber schwächer/unsicherer), **Speichern**.
+4. **🔑 OpenRouter-Key testen** klicken → muss „✅ Key gültig“ zeigen.
+
+Der Key wird nur lokal im CT gespeichert (`data/settings.json`, nur für den App-User lesbar) und nie im Klartext an den Browser zurückgegeben.
+
+### 2. Telegram einrichten (Alarm aufs Handy)
+
+1. In Telegram **@BotFather** öffnen → `/newbot` → Namen + Username wählen → **Token kopieren** (scharfes Geheimnis: nie teilen, nur in der UI eintragen).
+2. Den neuen Bot öffnen und **START** drücken (oder irgendeine Nachricht schreiben). **Ohne Start darf ein Bot dich nicht anschreiben.**
+3. In der UI unter **Einstellungen**: Token ins Feld **Telegram Bot-Token**, dann **🔎 Chat-ID ermitteln** klicken → deinen Chat **übernehmen**, **Speichern**, **📲 Telegram testen** → Testnachricht muss aufs Handy kommen.
+
+> Die **Chat-ID ist deine eigene numerische Telegram-ID** (nur Ziffern) — **nicht** der Bot-Name und **nicht** der Token. „Bot was blocked by the user“ heißt: Bot in Telegram entsperren / erneut START drücken.
+
+### 3. Suchauftrag anlegen — zwei Wege
+
+**A) In eigenen Worten (KI):** Auf der Seite **Suchaufträge** oben den Wunsch eintippen, z. B.:
+
+- „Ich suche ein E-Bike bei mir in der Nähe von Creglingen, nur mit Versand, nichts Defektes“
+- „Rog Ally, aber bitte Z1 und Ally X getrennt bewerten, Alarm ab 25 % unter Marktpreis“
+- „Verschenkte Möbel über 40 € zum Abholen“
+
+→ **✨ Von KI anlegen lassen.** Die KI füllt Name, Suchbegriffe, Modus, Erfüllung, Varianten und Ausschlüsse aus; die Kleinanzeigen-URL baut der Code deterministisch aus den Suchbegriffen. Ergebnis wird mit Zusammenfassung angezeigt und ist unten markiert — bei Bedarf dort **✏️ Bearbeiten**.
+
+**B) Manuell:** Formular ausfüllen: Name, Such-URL (aus der Kleinanzeigen-Suche kopieren), Modus (s. u.), Erfüllung, Varianten, Ausschluss-Wörter → **💾 Suchauftrag speichern** (mit Erfolgsmeldung + markierter Karte). Danach **▶ Jetzt pollen** für die ersten Treffer.
+
+### 4. Die zwei Modi — und wie die KI „schätzt“
+
+**🎯 Deal-Modus:** Pro Modellvariante (z. B. ROG Ally Z1 vs. Ally X) rechnet das Programm den **Median** der beobachteten Gebrauchtpreise. Nur Inserate **≥ Schwelle unter dem Median** (Default 25 %, braucht mind. 5 Vergleichspreise) gehen an die KI. Die KI bekommt den Median als Fakt und bewertet nur Zustand/Bundle/Betrug — sie **erfindet keinen Preis**. Alarm: Abschlag ≥ Schwelle **und** Score ≥ 70 **und** kein Betrugsflag.
+
+**🎁 Nur Kostenloses (Free-Value, nativ aktiviert ab 40 €):** Hier gibt es keinen Preis zum Vergleichen — die KI schätzt den **realistischen Gebraucht-Marktwert** aus Titel + Beschreibung + Foto (was würde jemand in den nächsten Tagen dafür zahlen). Das ist ein **Marktwert, kein persönlicher Nutzen**: Eine abgenutzte Wohnwand schätzt die KI z. B. auf 30–80 €, ein guter Zustand höher. Vorher filtert ein kostenloser Vorfilter: nur geschenkt (Preis 0/keiner), kein Defekt/Schrott (Ausschluss-Wörter), und ein **Wert-Hinweis** muss vorkommen (Sofa, Wohnwand, Waschmaschine …) — sonst wird die KI gar nicht erst aufgerufen (das siehst du in der UI als Ablehnungs-Grund, z. B. `no_value_hint`). Alarm: **Wert ≥ Mindestwert** (Default 40 €, in der Suche einstellbar) **und** Score ≥ 70 **und** kein Betrug. Im Urteil siehst du „Wert ca. X € · Score Y“ — auch unter der Schwelle, damit du die Schätzung prüfen kannst.
+
+**Seed / erstes Pollen:** Deal-Suchen sammeln beim ersten Poll nur Marktpreise (kein Alarm). Gratis-Suchen werden **sofort** bewertet. Ältere Gratis-Treffer mit Status 🌱 kannst du jederzeit mit **„🔁 Gratis-Sample mit KI nachbewerten“** auf der Hauptseite nachträglich durch die KI schicken lassen.
+
+### 5. Erfüllung: Abholung oder Versand
+
+Pro Suche wählbar: 🌍 überall · 📦 **Nur Versand** (nur Inserate mit „Versand möglich“) · 📍 **Abholung im Umkreis** (PLZ + Radius — wird direkt als `locationStr`/`radius` an die Kleinanzeigen-Suche angehängt, die Treffer sind also schon lokal; die Distanz aus dem Ortstext wird zusätzlich geprüft).
+
+### 6. Wenn nichts alarmiert (Fehlersuche)
+
+| Symptom | Blick in die UI / Ursache |
+|---|---|
+| Eintrag hat Status 🌱 | Noch nie bewertet (Seed). Bei Gratis: **Nachbewerten**-Button; bei Deals: erst Markt-Sample sammeln lassen, Tage später kommen neue Inserate mit Bewertung. |
+| Ablehnungs-Grund im Urteil (`no_value_hint`, `discount_too_small`, `kein Versand möglich` …) | Der Vorfilter hat aussortiert — Schwelle/Hinweise/Ausschlüsse anpassen oder Formulierung der Suche schärfen. |
+| Score < 70 oder Wert < Schwelle | Bewusst kein Alarm — Schwelle im Suchauftrag senken, wenn du mehr (auch schwächere) Treffer willst. |
+| „KI nicht konfiguriert“ | OpenRouter-Key in den Einstellungen eintragen + Test-Button. |
+| Telegram „chat not found“ / „bot was blocked“ | Chat-ID muss numerisch sein (Button **Chat-ID ermitteln** nach gehaltenem `/start`), Bot ggf. in Telegram entsperren. |
+| Keine neuen Inserate | **▶ Jetzt pollen** klicken und auf Fehler im Feld achten (z. B. DataDome-Blockade → Browser-Profil im CT kurz manuell nutzen / Frequenz senken). |
+
+Und: Feedback-Buttons (`deal` / `kein_deal` / `betrug`) an jedem Inserat helfen dir beim Kalibrieren — wenn die KI zu oft falsch lag, Schwelle oder Modell in den Einstellungen anpassen.
+
 ## Start
 
 ```bash

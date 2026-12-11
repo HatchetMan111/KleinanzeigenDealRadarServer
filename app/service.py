@@ -15,8 +15,9 @@ from pathlib import Path
 import yaml
 
 from .parser import Listing
-from .scoring import (JudgeError, fulfillment_ok, is_alarm, judge_listing,
-                      match_variant, prefilter, prefilter_free)
+from .scoring import (DEFAULT_FREE_VALUE_HINTS, JudgeError, fulfillment_ok,
+                      is_alarm, judge_listing, match_variant, prefilter,
+                      prefilter_free)
 from .scraper import BlockedError, fetch_search_page_sync
 from .settings import SettingsStore
 from .storage import Store
@@ -43,16 +44,7 @@ NATIVE_FREE_SEARCH = {
     "poll_minutes": 10,
     "exclude_keywords": ["defekt", "kaputt", "broken", "nicht funktionsfähig",
                          "schrott", "nur zum ausschlachten", "zum ausschlachten"],
-    "value_hints": ["sofa", "couch", "sessel", "bett", "schrank", "kommode",
-                    "waschmaschine", "kühlschrank", "gefrierschrank", "spülmaschine",
-                    "trockner", "fernseher", "smart tv", "laptop", "notebook",
-                    "monitor", "fahrrad", "e-bike", "ebike", "klavier", "flügel",
-                    "gitarre", "kamera", "objektiv", "drohne", "playstation",
-                    "xbox", "nintendo", "konsole", "espressomaschine",
-                    "kaffeemaschine", "grill", "trampolin", "snowboard",
-                    "motorrad", "roller", "anhänger", "kinderwagen",
-                    "massagesessel", "bohrmaschine", "staubsauger",
-                    "soundbar", "lautsprecher", "mikrowelle", "backofen"],
+    "value_hints": list(DEFAULT_FREE_VALUE_HINTS),
 }
 
 
@@ -123,7 +115,10 @@ def sanitize_search_proposal(raw: dict) -> dict:
         "radius_km": max(1, min(radius, 500)),
         "exclude_keywords": [str(k)[:40] for k in (raw.get("exclude_keywords") or [])[:10]],
         "variants": variants,
-        "value_hints": [slug.replace("-", " ")],
+        "value_hints": (list(dict.fromkeys(
+            [str(h)[:40] for h in (raw.get("value_hints") or [])[:10]]
+            + DEFAULT_FREE_VALUE_HINTS))[:80]
+            if mode == "free_value" else []),
         "discount_threshold": max(0.05, min(threshold, 0.9)),
         "poll_minutes": max(5, poll),
     }
@@ -247,7 +242,12 @@ def build_effective_url(search_row) -> str:
 def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
     variants = json.loads(search_row["variants_json"] or "[]")
     listings = fetch_search_page_sync(build_effective_url(search_row), profile_dir)
-    seeding = not search_row["seeded"]
+    # Deal-Modus braucht erst ein Markt-Sample (Median) -> erster Poll seedet nur.
+    # Free-Value schätzt Werte einzeln -> wird ab dem ersten Poll ausgewertet,
+    # sonst blieben alle Gratis-Treffer der ersten Seite ewig "seeded".
+    mode = search_row["mode"] if "mode" in search_row.keys() else "deal"
+    first_poll = not search_row["seeded"]
+    seeding = first_poll and mode != "free_value"
     new_count = judged = alarms = 0
     for listing in listings:
         if not listing.ad_id:
@@ -265,9 +265,41 @@ def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
         judged += 1
         alarms += 1 if outcome["outcome"] == "alarmed" else 0
         time.sleep(random.uniform(1.0, 2.5))  # politeness between LLM/notify steps
-    store.mark_polled(search_row["id"], seeded=seeding)
+    store.mark_polled(search_row["id"], seeded=first_poll)
     return {"search": search_row["name"], "fetched": len(listings),
             "new": new_count, "judged": judged, "alarms": alarms, "seeding": seeding}
+
+
+def re_evaluate_listings(store: Store, search_id: int | None = None,
+                         limit: int = 50) -> dict:
+    """Run seeded free_value listings through the normal judge pipeline.
+
+    Background-job friendly: caller (API) runs this in a thread, since LLM
+    calls can take a while. Returns outcome counters.
+    """
+    rows = store.seeded_candidates(limit=limit, search_id=search_id)
+    counts = {"checked": len(rows), "judged": 0, "alarmed": 0,
+              "rejected": 0, "errors": 0}
+    for row in rows:
+        srow = store.get_search(row["search_id"])
+        if srow is None:
+            continue
+        listing = Listing(
+            ad_id=row["ad_id"], title=row["title"] or "", url=row["url"] or "",
+            price_text=None, price_eur=row["price_eur"],
+            negotiable=bool(row["negotiable"]), location=row["location"],
+            posted_hint=None, description=row["description"],
+            image_url=row["image_url"],
+            shipping=bool(row["shipping"]) if "shipping" in row.keys() else False,
+            distance_km=row["distance_km"] if "distance_km" in row.keys() else None)
+        outcome = judge_and_maybe_notify(store, srow, listing, row["variant"])
+        key = outcome.get("outcome")
+        if key in counts:
+            counts[key] += 1
+        elif key == "judge_error":
+            counts["errors"] += 1
+        time.sleep(random.uniform(1.0, 2.5))  # politeness between LLM calls
+    return counts
 
 
 def run_once(store: Store, searches_cfg: list[dict], profile_dir: str | None) -> list[dict]:

@@ -14,6 +14,24 @@ import os
 import urllib.error
 import urllib.request
 
+# Wert-Hinweise für den Free-Value-Vorfilter: Begriffe, die auf einen
+# Gegenstand mit plausiblem Restwert hindeuten (ohne Hint kein LLM-Call).
+# Bewusst breit — „Wohnwand“ fehlte hier und hat echte Deals ausgesperrt.
+DEFAULT_FREE_VALUE_HINTS = [
+    "sofa", "couch", "sessel", "bett", "schrank", "kommode", "wohnwand",
+    "sideboard", "regal", "vitrine", "kleiderschrank", "einbauschrank",
+    "esszimmer", "sitzgruppe", "garnitur", "lowboard", "tv-bank", "garderobe",
+    "waschmaschine", "kühlschrank", "gefrierschrank", "spülmaschine",
+    "trockner", "fernseher", "smart tv", "laptop", "notebook", "monitor",
+    "fahrrad", "e-bike", "ebike", "klavier", "flügel", "gitarre", "kamera",
+    "objektiv", "drohne", "playstation", "xbox", "nintendo", "konsole",
+    "espressomaschine", "kaffeemaschine", "grill", "trampolin", "snowboard",
+    "motorrad", "roller", "anhänger", "kinderwagen", "kinderbett",
+    "etagenbett", "massagesessel", "bohrmaschine", "staubsauger",
+    "soundbar", "lautsprecher", "mikrowelle", "backofen", "einbauküche",
+    "küchenzeile", "gartenmöbel", "gartenbank", "massivholz", "leder",
+]
+
 HARD_SCAM_FLAGS = (
     "vorkasse", "vorauszahlung", "nur überweisung", "western union",
     "paypal friends", "gift card", "gutschein statt", "sehr unrealistisch",
@@ -144,10 +162,16 @@ def judge_listing(*, title, description, price_eur, median_eur, discount_pct,
     if mode == "free_value":
         system = (
             "Du bewertest ein KOSTENLOS abgegebenes Kleinanzeigen-Inserat. " + common +
-            " estimated_value_eur: schätze den realistischen Gebraucht-Marktwert des Gegenstands "
-            "im beschriebenen Zustand (was würde jemand dafür zahlen, wenn es verkauft würde) — "
-            "konservativ, kein Neupreis. score: Wert + Zustand + Nutzbarkeit für den Abholer "
-            "minus Defekte/Aufwand. good_deal=true nur, wenn es ein nutzbares Gut mit echtem "
+            " estimated_value_eur: schätze den Preis, zu dem der Gegenstand im beschriebenen "
+            "Zustand auf dem deutschen Gebrauchtmarkt realistisch in wenigen Tagen verkauft "
+            "würde (NICHT Neupreis, NICHT persönlicher Nutzen des Abholers). Wenn die "
+            "Beschreibung leer oder dürftig ist, schätze aus Titel und Foto (Größe, Material, "
+            "Zustand). Typische Gebrauchtpreise als Orientierung: komplette Wohnwand/Sofa "
+            "je nach Zustand 40–200 €, Kleiderschrank 40–150 €, Waschmaschine 80–250 € — "
+            "Defekte/alt/abgenutzt entsprechend niedriger, aber nicht automatisch 0. "
+            "score: Zustand + Vollständigkeit + Nutzbarkeit des Gegenstands selbst — "
+            "Abholaufwand (Transport, Strecke) NICHT abziehen, außer der Gegenstand ist "
+            "wertlos/defekt. good_deal=true nur, wenn es ein nutzbares Gut mit echtem "
             f"Wert über {min_value_eur:.0f} € ist (kein Schrott/Defekt-Müll)."
         )
         user_text = (
@@ -172,9 +196,18 @@ def judge_listing(*, title, description, price_eur, median_eur, discount_pct,
     if image_url:
         content.append({"type": "image_url", "image_url": {"url": image_url}})
 
-    raw = _openrouter_chat(
-        [{"role": "system", "content": system},
-         {"role": "user", "content": content}], model, api_key)
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": content}]
+    try:
+        raw = _openrouter_chat(messages, model, api_key)
+    except JudgeError:
+        if not image_url:
+            raise
+        # Some (free) models reject image input — retry text-only instead of
+        # losing the verdict entirely (title+description still carry signal).
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": [{"type": "text", "text": user_text}]}]
+        raw = _openrouter_chat(messages, model, api_key)
     return _parse_verdict(raw)
 
 

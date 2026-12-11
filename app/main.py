@@ -81,6 +81,9 @@ def _verdict_text(row) -> str:
     if v.get("prefilter"):
         return v["prefilter"]
     bits = []
+    est = v.get("estimated_value_eur") or 0
+    if est:
+        bits.append(f"Wert ca. {est:.0f} €")
     if row["score"] is not None:
         bits.append(f"Score {row['score']}")
     for r in (v.get("reasons") or [])[:2]:
@@ -97,6 +100,29 @@ def api_listings(limit: int = 100):
 @app.get("/api/stats")
 def api_stats():
     return store.stats()
+
+
+def _run_re_evaluate(search_id, limit):
+    from .service import re_evaluate_listings  # late import
+    try:
+        re_evaluate_listings(store, search_id=search_id, limit=limit)
+    except Exception:  # noqa: BLE001 - background job must not kill the API
+        pass
+
+
+@app.post("/api/listings/re-evaluate")
+async def api_re_evaluate(req: Request):
+    """Nachbewerten: seeded Gratis-Inserate einmalig durch die KI schicken
+    (Hintergrund-Thread, weil LLM-Calls dauern können)."""
+    try:
+        body = await req.json()
+    except Exception:  # noqa: BLE001 - empty body is fine
+        body = {}
+    search_id = body.get("search_id")
+    limit = int(body.get("limit") or 50)
+    threading.Thread(target=_run_re_evaluate, args=(search_id, limit), daemon=True).start()
+    return {"ok": True, "started": True,
+            "hint": "Nachbewertung läuft im Hintergrund (KI-Calls dauern) — Seite in 1–2 Min. neu laden."}
 
 
 @app.post("/api/feedback")
@@ -453,9 +479,24 @@ def index():
 </div>
 <p class="hint"><a href="/suchauftraege">Suchaufträge</a> anlegen &amp; verwalten · Keys &amp; Telegram unter <a href="/einstellungen">Einstellungen</a>.
 Feedback (deal / kein_deal / betrug) hilft, die KI-Urteile zu kalibrieren.</p>
+<p><button onclick="reevaluate()">🔁 Gratis-Sample mit KI nachbewerten</button>
+<span class="hint">Bewertet die noch unausgewerteten Gratis-Inserate der ersten Seite (Status 🌱) nachträglich mit der KI.</span></p>
+<div id="reeval-result"></div>
 <section><table class="listings"><thead><tr><th>Zeit</th><th>Suche</th><th>Inserat / Urteil</th><th>Preis</th><th>Status</th><th>Feedback</th><th></th></tr></thead>
 <tbody>{listings_html}</tbody></table></section>
 <script>
+async function reevaluate() {{
+  const el = document.getElementById('reeval-result');
+  el.innerHTML = '<span class="hint">⏳ Nachbewertung startet …</span>';
+  try {{
+    const r = await (await fetch('/api/listings/re-evaluate', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{}})}})).json();
+    el.innerHTML = r.ok
+      ? '⏳ ' + escapeHtmlMain(r.hint || 'läuft …')
+      : '❌ ' + escapeHtmlMain(r.error || 'Fehler');
+  }} catch (e) {{ el.innerHTML = '❌ Netzwerkfehler: ' + escapeHtmlMain(String(e)); }}
+}}
+function escapeHtmlMain(x) {{ const d=document.createElement('div'); d.textContent=String(x??''); return d.innerHTML; }}
 async function fb(searchId, adId, label) {{
   await fetch('/api/feedback', {{method:'POST', headers:{{'Content-Type':'application/json'}},
     body: JSON.stringify({{search_id: searchId, ad_id: adId, feedback: label}})}});

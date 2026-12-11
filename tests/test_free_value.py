@@ -86,6 +86,83 @@ def test_migration_from_old_schema(tmp_path):
     Store(db)
 
 
+def test_wohnwand_passes_prefilter_with_default_hints():
+    from app.scoring import DEFAULT_FREE_VALUE_HINTS
+    # Der gemeldete Fall: Titel "Wohnwand zu verschenken", Beschreibung nur "Zu verschenken"
+    ok, reason = prefilter_free(price_eur=0.0, title="Wohnwand zu verschenken",
+                                description="Zu verschenken", exclude_keywords=[],
+                                value_hints=DEFAULT_FREE_VALUE_HINTS)
+    assert ok, reason
+    assert "wohnwand" in DEFAULT_FREE_VALUE_HINTS
+
+
+def test_free_search_judges_on_first_poll_but_deal_seeds(tmp_path, monkeypatch):
+    from app.parser import Listing
+    import app.service as service
+
+    def fake_fetch(url, profile):
+        return [Listing(ad_id="1", title="Sofa zu verschenken", url="https://x/1",
+                        price_text="Zu verschenken", price_eur=0.0, negotiable=False,
+                        location="97993 Creglingen", posted_hint="Heute",
+                        description="Gut erhalten", image_url=None, shipping=False)]
+
+    calls = []
+    def fake_judge(store, row, listing, variant):
+        calls.append(listing.ad_id)
+        store.set_verdict(row["id"], listing.ad_id, status="judged",
+                          median_eur=None, discount_pct=1.0, score=80,
+                          verdict={"score": 80, "good_deal": True})
+        return {"outcome": "judged"}
+
+    monkeypatch.setattr(service, "fetch_search_page_sync", fake_fetch)
+    monkeypatch.setattr(service, "judge_and_maybe_notify", fake_judge)
+
+    # Free-Value: schon der erste Poll bewertet (kein Median nötig)
+    store = Store(tmp_path / "free.db")
+    sid = store.upsert_search({"name": "free", "url": "https://example.invalid/f",
+                               "mode": "free_value"})
+    service.poll_search(store, store.get_search(sid), None)
+    assert calls == ["1"]
+    assert store.get_search(sid)["seeded"] == 1
+
+    # Deal-Modus: erster Poll seedet nur (Median-Sample), keine Bewertung
+    calls.clear()
+    store2 = Store(tmp_path / "deal.db")
+    sid2 = store2.upsert_search({"name": "deal", "url": "https://example.invalid/d",
+                                 "mode": "deal"})
+    service.poll_search(store2, store2.get_search(sid2), None)
+    assert calls == []
+    assert store2.get_search(sid2)["seeded"] == 1
+
+
+def test_re_evaluate_seeded_free_listings(tmp_path, monkeypatch):
+    import app.service as service
+    from app.parser import Listing
+
+    store = Store(tmp_path / "re.db")
+    sid = store.upsert_search({"name": "free", "url": "https://example.invalid/f",
+                               "mode": "free_value"})
+    store.record_listing(sid, Listing(
+        ad_id="7", title="Wohnwand zu verschenken", url="https://x/7",
+        price_text="Zu verschenken", price_eur=0.0, negotiable=False,
+        location="97993 Creglingen", posted_hint="Heute",
+        description="Zu verschenken", image_url=None), None)
+    store.set_verdict(sid, "7", status="seeded", median_eur=None,
+                      discount_pct=None, score=None, verdict=None)
+
+    def fake_judge(store_, row, listing, variant):
+        store_.set_verdict(row["id"], listing.ad_id, status="judged",
+                           median_eur=None, discount_pct=1.0, score=75,
+                           verdict={"score": 75, "estimated_value_eur": 55})
+        return {"outcome": "judged"}
+
+    monkeypatch.setattr(service, "judge_and_maybe_notify", fake_judge)
+    counts = service.re_evaluate_listings(store)
+    assert counts["checked"] == 1 and counts["judged"] == 1
+    # zweiter Lauf: nichts mehr seeded
+    assert service.re_evaluate_listings(store)["checked"] == 0
+
+
 def test_native_search_created_once_and_stays_deleted(tmp_path):
     store = Store(tmp_path / "t.db")
     assert ensure_native_searches(store) is True
