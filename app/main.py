@@ -171,6 +171,17 @@ async def api_upsert_search(req: Request):
     return {"ok": True, "id": sid, "search": _search_public(store.get_search(sid))}
 
 
+@app.post("/api/searches/import")
+async def api_import_searches(req: Request):
+    """Bulk-import existing Kleinanzeigen search URLs (e.g. copied from the
+    saved searches on kleinanzeigen.de). Idempotent: re-pasting the same
+    list later only creates what's new (weekly sync substitute)."""
+    body = await req.json()
+    from .service import import_search_urls
+    result = import_search_urls(store, str(body.get("text", "") or ""))
+    return {"ok": True, **result}
+
+
 @app.post("/api/searches/{search_id}/enabled")
 async def api_toggle_search(search_id: int, req: Request):
     body = await req.json()
@@ -635,6 +646,12 @@ Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die
 <p><button id="ai-btn" onclick="createFromText()">✨ Von KI anlegen lassen</button></p>
 </section>
 
+<section><h2>📥 Bestehende Suchen übernehmen (Bulk-Import)</h2>
+<p class="hint">Hast du die Suche schon auf kleinanzeigen.de gespeichert? Kopiere ihre URL(s) von dort (Gespeicherte Suche öffnen → URL aus der Adressleiste/App-Link kopieren) und füge sie hier zeilenweise ein. Duplikate werden erkannt — du kannst dieselbe Liste auch wöchentlich erneut einfügen, angelegt wird nur Neues. Name und Umkreis (falls in der URL) werden automatisch übernommen.</p>
+<textarea id="import-text" rows="5" placeholder="https://www.kleinanzeigen.de/s-suche/fahrrad/k0?locationStr=97993&amp;radius=25&#10;https://www.kleinanzeigen.de/s-suche/rog-ally/k0"></textarea>
+<p><button id="import-btn" onclick="importUrls()">📥 URLs importieren</button></p>
+</section>
+
 <section><h2>➕ Neuer Suchauftrag / bearbeiten</h2>
 <label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
 <label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
@@ -730,6 +747,27 @@ async function saveSearch() {
   if (!r.ok) { showSearchResult(false, '❌ <b>Nicht gespeichert:</b> ' + escapeHtml(r.error || 'Fehler')); return; }
   showSearchResult(true, '✅ <b>Suchauftrag gespeichert:</b> „' + escapeHtml(body.name) + '“ — unten in der Liste markiert. Mit „▶ Jetzt pollen“ gleich die ersten Treffer holen.');
   await loadSearches(r.id);
+}
+async function importUrls() {
+  const text = document.getElementById('import-text').value;
+  const btn = document.getElementById('import-btn');
+  if (!text.trim()) { showSearchResult(false, '❌ Bitte erst mindestens eine Kleinanzeigen-URL einfügen.'); return; }
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '📥 importiere …';
+  try {
+    const r = await (await fetch('/api/searches/import', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: text})})).json();
+    if (!r.ok) { showSearchResult(false, '❌ <b>Import fehlgeschlagen:</b> ' + escapeHtml(r.error || 'Fehler')); return; }
+    const createdNames = (r.created || []).map(c => '„' + escapeHtml(c.name) + '“').join(', ');
+    showSearchResult(true, '✅ <b>Import fertig:</b> ' +
+      (r.created.length ? '<b>' + r.created.length + ' neu angelegt</b>' + (createdNames ? ' (' + createdNames + ')' : '') : '<b>keine neue Suche</b>') +
+      (r.skipped.length ? ' · ' + r.skipped.length + ' Duplikat(e) übersprungen: ' + escapeHtml(r.skipped.join(', ')) : '') +
+      (r.created.length || r.skipped.length ? '' : '<br><span class="hint">Keine gültige kleinanzeigen.de-URL gefunden — prüfe die eingefügten Links.</span>'));
+    if (r.created.length) { document.getElementById('import-text').value = ''; }
+    await loadSearches(r.created.length ? r.created[0].id : undefined);
+  } catch (e) {
+    showSearchResult(false, '❌ Netzwerkfehler beim Import: ' + escapeHtml(String(e)));
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
 }
 async function createFromText() {
   const btn = document.getElementById('ai-btn');

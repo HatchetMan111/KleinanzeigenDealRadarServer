@@ -147,6 +147,76 @@ def sanitize_search_proposal(raw: dict) -> dict:
     }
 
 
+def parse_import_urls(text: str) -> list[dict]:
+    """Extract Kleinanzeigen search URLs from pasted text (bulk import).
+
+    Accepts the URLs users copy from their browser/app for saved searches
+    (one per line, or buried in copied share text). Names are derived from
+    the URL slug; a locationStr+radius query becomes a local-radius search.
+    Tracking parameters are stripped — only path + locationStr/radius stay,
+    which also makes duplicate detection stable across re-pastes.
+    """
+    import re
+    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
+    found: list[dict] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"https?://[^\s\"'<>)\]]+", text or ""):
+        raw_url = m.group(0).rstrip(".,;")
+        parsed = urlparse(raw_url)
+        if "kleinanzeigen.de" not in parsed.netloc:
+            continue
+        qs = parse_qs(parsed.query)
+        keep = {k: qs[k] for k in ("locationStr", "radius") if k in qs}
+        clean = urlunparse(parsed._replace(
+            scheme="https", netloc="www.kleinanzeigen.de",
+            query=urlencode(keep, doseq=True), fragment=""))
+        if clean in seen:
+            continue
+        seen.add(clean)
+
+        segments = [s for s in parsed.path.split("/") if s]
+        slug = ""
+        for i, seg in enumerate(segments):
+            if seg == "s-suche" and i + 1 < len(segments):
+                slug = segments[i + 1]
+                break
+            if seg.startswith("s-") and seg not in ("s-suche",):
+                slug = seg[2:]
+                break
+        name = slug.replace("-", " ").strip().title() or "Importierte Suche"
+        plz = (keep.get("locationStr") or [""])[0]
+        try:
+            radius = int((keep.get("radius") or ["25"])[0])
+        except ValueError:
+            radius = 25
+        is_local = bool(re.fullmatch(r"\d{5}", plz))
+        found.append({
+            "name": name[:60],
+            "url": clean,
+            "enabled": True,
+            "fulfillment": "local" if is_local else "any",
+            "home_plz": plz if is_local else "",
+            "radius_km": max(1, min(radius, 500)),
+        })
+    return found
+
+
+def import_search_urls(store: Store, text: str) -> dict:
+    """Create searches from pasted URLs; duplicates (by URL) are skipped,
+    so re-pasting the same list weekly only adds what's actually new."""
+    existing = {r["url"] for r in store.searches(enabled_only=False)}
+    created, skipped = [], []
+    for draft in parse_import_urls(text):
+        if draft["url"] in existing:
+            skipped.append(draft["name"])
+            continue
+        sid = store.upsert_search(draft)
+        created.append({"id": sid, "name": draft["name"], "url": draft["url"]})
+        existing.add(draft["url"])
+    return {"created": created, "skipped": skipped}
+
+
 def propose_search_from_text(text: str, settings: dict) -> dict:
     """Plain-language wish -> sanitized search-job cfg (via configured LLM)."""
     from .scoring import propose_search
