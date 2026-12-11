@@ -88,6 +88,17 @@ def test_search_crud_via_api():
 
 
 def test_pages_split_and_favicon_and_theme():
+    # Ein Inserat seeden, damit die (mobile) Karten-Zeilen mit data-labels rendern
+    from app.parser import Listing
+    client.post("/api/searches", json={
+        "name": "Mobil-Test", "url": "https://www.kleinanzeigen.de/s-suche/test/k0"})
+    sid = client.get("/api/searches").json()[0]["id"]
+    main_module.store.record_listing(sid, Listing(
+        ad_id="999", title="Testrad", url="https://example.invalid/999",
+        price_text="100 €", price_eur=100.0, negotiable=False,
+        location="97993 Creglingen", posted_hint="Heute",
+        description="d", image_url=None), None)
+
     main_html = client.get("/").text
     # Hauptseite: nur Inserate + Nav, KEINE Formulare (nicht erschlagen)
     for marker in ("Inserate", "Hauptseite", "Einstellungen", "theme-toggle",
