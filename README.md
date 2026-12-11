@@ -60,7 +60,7 @@ Erstellt einen Debian-LXC, installiert App + Playwright-Chromium und zwei system
 ## Bekannter Stand / offene Schritte
 - ✅ Phase 0 Recherche (live), Phase 1 Scraper-Spike (live: HTTP 200, 25/25 Inserate geparst, keine Sperre), Phase 2 Dedup/Varianten-Mediane, LLM+Telegram-Code, **vollständige Web-UI (alles eintragbar inkl. Keys mit Maskierung + Test-Buttons)**, Tests (10/10).
 - ⏳ Live-Eval: OpenRouter-Key + Telegram in der UI eintragen, Test-Buttons drücken, `--eval 30` gegen Handlabels laufen lassen.
-- ⏳ Echter Proxmox-Lauf + Reboot-Test (Installer ist `bash -n`-geprüft, aber noch nicht auf einem Host gefahren).
+- ✅ Echter Proxmox-Lauf per Einzeiler: **CT 207 `kleinanzeigen-dealradar` @ 10.120.1.169:8796** (Develop-Host ProxSmartHome), beide Services aktiv, erster Poll mit 25 Inseraten geseedet, **Reboot-Test bestanden** (Services + Daten kommen automatisch zurück). Drei Installer-Bugs aus dem Live-Lauf sind gefixt (Template-ID per grep, CT-Start vor Push + Resume, `PLAYWRIGHT_BROWSERS_PATH` fest aufs App-Verzeichnis).
 - ⏳ 48–72h-Polling-Stabilität gegen DataDome im Dauerbetrieb beobachten.
 - ✅ GitHub: gepusht nach `HatchetMan111/KleinanzeigenDealRadarServer`.
 
