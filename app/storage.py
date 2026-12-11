@@ -32,8 +32,14 @@ class Store:
                 exclude_json TEXT NOT NULL DEFAULT '[]',
                 discount_threshold REAL NOT NULL DEFAULT 0.25,
                 poll_minutes INTEGER NOT NULL DEFAULT 10,
+                mode TEXT NOT NULL DEFAULT 'deal',
+                min_value_eur REAL NOT NULL DEFAULT 40,
+                value_hints_json TEXT NOT NULL DEFAULT '[]',
                 seeded INTEGER NOT NULL DEFAULT 0,
                 last_poll TEXT
+            );
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY, value TEXT
             );
             CREATE TABLE IF NOT EXISTS listings (
                 search_id INTEGER NOT NULL,
@@ -53,25 +59,51 @@ class Store:
             );
             """
         )
+        # Migration für bestehende DBs (CT 207 läuft mit Alt-Schema weiter)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(searches)")}
+        for stmt in (
+            "ALTER TABLE searches ADD COLUMN mode TEXT NOT NULL DEFAULT 'deal'",
+            "ALTER TABLE searches ADD COLUMN min_value_eur REAL NOT NULL DEFAULT 40",
+            "ALTER TABLE searches ADD COLUMN value_hints_json TEXT NOT NULL DEFAULT '[]'",
+        ):
+            if stmt.split()[5] not in cols:  # ALTER TABLE searches ADD COLUMN <name> …
+                self.db.execute(stmt)
+        self.db.commit()
+
+    # -- meta (one-time flags, z. B. nativer Suchauftrag schon angelegt) --
+    def get_meta(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.db.execute(
+            "INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
         self.db.commit()
 
     # -- searches ---------------------------------------------------------
     def upsert_search(self, cfg: dict) -> int:
         self.db.execute(
             """INSERT INTO searches (name,url,enabled,variants_json,exclude_json,
-                   discount_threshold,poll_minutes)
-               VALUES (?,?,?,?,?,?,?)
+                   discount_threshold,poll_minutes,mode,min_value_eur,value_hints_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(name) DO UPDATE SET url=excluded.url,
                    enabled=excluded.enabled, variants_json=excluded.variants_json,
                    exclude_json=excluded.exclude_json,
                    discount_threshold=excluded.discount_threshold,
-                   poll_minutes=excluded.poll_minutes""",
+                   poll_minutes=excluded.poll_minutes,
+                   mode=excluded.mode, min_value_eur=excluded.min_value_eur,
+                   value_hints_json=excluded.value_hints_json""",
             (
                 cfg["name"], cfg["url"], 1 if cfg.get("enabled", True) else 0,
                 json.dumps(cfg.get("variants", []), ensure_ascii=False),
                 json.dumps(cfg.get("exclude_keywords", []), ensure_ascii=False),
                 float(cfg.get("discount_threshold", 0.25)),
                 int(cfg.get("poll_minutes", 10)),
+                cfg.get("mode", "deal") if cfg.get("mode") in ("deal", "free_value") else "deal",
+                float(cfg.get("min_value_eur", 40)),
+                json.dumps(cfg.get("value_hints", []), ensure_ascii=False),
             ),
         )
         self.db.commit()

@@ -53,6 +53,26 @@ def prefilter(*, price_eur, title, median_eur, sample_n, exclude_keywords,
     return True, discount, "candidate"
 
 
+def prefilter_free(*, price_eur, title, description, exclude_keywords,
+                   value_hints) -> tuple[bool, str]:
+    """Gate for mode='free_value' (Kostenloses > X €), before any LLM call.
+
+    Accepts price 0 *or* missing price (some cards in the zu-verschenken
+    category carry no price element), rejects anything with a real price.
+    Requires a value hint so the LLM is not called for every freebie
+    (cotton pads, cable scraps, …).
+    """
+    if price_eur not in (None, 0.0):
+        return False, f"not_free({price_eur})"
+    text = f"{title or ''} {description or ''}".lower()
+    for kw in exclude_keywords:
+        if kw.lower() in text:
+            return False, f"excluded_keyword:{kw}"
+    if not any(h.lower() in text for h in value_hints):
+        return False, "no_value_hint"
+    return True, "candidate"
+
+
 def _openrouter_chat(messages: list[dict], model: str, api_key: str) -> str:
     payload = json.dumps({
         "model": model, "messages": messages, "temperature": 0.2,
@@ -79,28 +99,54 @@ def _openrouter_chat(messages: list[dict], model: str, api_key: str) -> str:
 
 
 def judge_listing(*, title, description, price_eur, median_eur, discount_pct,
-                  image_url, model: str | None = None, api_key: str | None = None) -> dict:
-    """Ask the LLM for a structured verdict. Never computes market price."""
+                  image_url, model: str | None = None, api_key: str | None = None,
+                  mode: str = "deal", min_value_eur: float = 40) -> dict:
+    """Ask the LLM for a structured verdict.
+
+    mode='deal': market price is the given median — the LLM must not invent one.
+    mode='free_value': item is given away for free; here the LLM *must*
+    estimate the realistic used-market value (estimated_value_eur) itself,
+    because there is no price to compare against a median.
+    """
     model = model or os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
     api_key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
         raise JudgeError("OPENROUTER_API_KEY fehlt")
 
-    system = (
-        "Du bewertest ein Kleinanzeigen-Inserat auf Deal-Qualität. "
+    common = (
         "Antworte AUSSCHLIESSLICH mit JSON: {\"score\":0-100,\"good_deal\":bool,"
-        "\"condition_notes\":\"...\",\"scam_flags\":[\"...\"],\"reasons\":[\"...\"]}. "
-        "Der Marktmedian wird dir als Fakt gegeben — erfinde KEINEN eigenen Marktpreis. "
-        "score: Preisvorteil gegenüber Median + Zustand + Vollständigkeit (OVP/Zubehör) "
-        "minus Defekte/Risiken. good_deal=true nur bei echtem Schnäppchen in gutem Zustand. "
+        "\"estimated_value_eur\":Zahl,\"condition_notes\":\"...\","
+        "\"scam_flags\":[\"...\"],\"reasons\":[\"...\"]}. "
         "scam_flags: konkrete Verdachtsmomente (Vorkasse, unrealistischer Preis, "
         "Stockfoto-Hinweise, Druck zur schnellen Zahlung). Beschreibungen auf Deutsch."
     )
-    user_text = (
-        f"Titel: {title}\nPreis: {price_eur} €\nMarktmedian (vergleichbare Inserate): "
-        f"{median_eur:.0f} €\nAbweichung zum Median: {discount_pct:.1%}\n\n"
-        f"Beschreibung:\n{(description or '')[:3000]}"
-    )
+    if mode == "free_value":
+        system = (
+            "Du bewertest ein KOSTENLOS abgegebenes Kleinanzeigen-Inserat. " + common +
+            " estimated_value_eur: schätze den realistischen Gebraucht-Marktwert des Gegenstands "
+            "im beschriebenen Zustand (was würde jemand dafür zahlen, wenn es verkauft würde) — "
+            "konservativ, kein Neupreis. score: Wert + Zustand + Nutzbarkeit für den Abholer "
+            "minus Defekte/Aufwand. good_deal=true nur, wenn es ein nutzbares Gut mit echtem "
+            f"Wert über {min_value_eur:.0f} € ist (kein Schrott/Defekt-Müll)."
+        )
+        user_text = (
+            f"Titel: {title}\nPreis: KOSTENLOS (Zu verschenken)\n"
+            f"Gesucht: Wert über {min_value_eur:.0f} €\n\n"
+            f"Beschreibung:\n{(description or '')[:3000]}"
+        )
+    else:
+        system = (
+            "Du bewertest ein Kleinanzeigen-Inserat auf Deal-Qualität. " + common +
+            " Der Marktmedian wird dir als Fakt gegeben — erfinde KEINEN eigenen Marktpreis "
+            "(estimated_value_eur einfach auf den Median setzen). "
+            "score: Preisvorteil gegenüber Median + Zustand + Vollständigkeit (OVP/Zubehör) "
+            "minus Defekte/Risiken. good_deal=true nur bei echtem Schnäppchen in gutem Zustand."
+        )
+        user_text = (
+            f"Titel: {title}\nPreis: {price_eur} €\nMarktmedian (vergleichbare Inserate): "
+            f"{median_eur:.0f} €\nAbweichung zum Median: {discount_pct:.1%}\n\n"
+            f"Beschreibung:\n{(description or '')[:3000]}"
+        )
     content: list[dict] = [{"type": "text", "text": user_text}]
     if image_url:
         content.append({"type": "image_url", "image_url": {"url": image_url}})
@@ -124,9 +170,20 @@ def _parse_verdict(raw: str) -> dict:
         if start == -1 or end == -1:
             raise JudgeError(f"kein JSON in LLM-Antwort: {raw[:300]!r}")
         d = json.loads(text[start:end + 1])
+    raw_value = d.get("estimated_value_eur", 0)
+    try:
+        s = str(raw_value).replace("€", "").replace(" ", "").strip()
+        if "," in s and "." in s:      # deutsches Format: 1.234,50
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:                  # deutsches Dezimalkomma: 250,50
+            s = s.replace(",", ".")
+        estimated = float(s or 0)       # sonst: Punkt = Dezimalpunkt (250.5)
+    except ValueError:
+        estimated = 0.0
     return {
         "score": int(d.get("score", 0)),
         "good_deal": bool(d.get("good_deal", False)),
+        "estimated_value_eur": estimated,
         "condition_notes": str(d.get("condition_notes", ""))[:500],
         "scam_flags": [str(x)[:120] for x in (d.get("scam_flags") or [])][:8],
         "reasons": [str(x)[:200] for x in (d.get("reasons") or [])][:5],
@@ -138,7 +195,18 @@ def has_hard_scam(verdict: dict) -> bool:
     return any(h in flags for h in HARD_SCAM_FLAGS)
 
 
-def is_alarm(*, verdict: dict, discount_pct: float | None, discount_threshold: float) -> bool:
+def is_alarm(*, verdict: dict, discount_pct: float | None, discount_threshold: float,
+             mode: str = "deal", min_value_eur: float = 40) -> bool:
+    if mode == "free_value":
+        # Kostenloses zählt nur, wenn der geschätzte Marktwert die Schwelle
+        # klar erreicht — knapp darunter ist kein Alarm (kein Kleinkram-Spam).
+        estimated = float(verdict.get("estimated_value_eur") or 0)
+        return (
+            estimated >= min_value_eur
+            and verdict.get("good_deal", False)
+            and int(verdict.get("score", 0)) >= ALARM_MIN_SCORE
+            and not has_hard_scam(verdict)
+        )
     return (
         discount_pct is not None
         and discount_pct >= discount_threshold

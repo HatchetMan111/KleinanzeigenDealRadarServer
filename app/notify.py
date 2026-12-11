@@ -19,11 +19,17 @@ def _post(token: str, method: str, fields: dict) -> bool:
 def format_caption(*, title, url, price_eur, median_eur, discount_pct,
                    verdict: dict, location: str | None) -> str:
     esc = html.escape
-    lines = [
-        f"🕵️ <b>{esc(title[:110])}</b>",
-        f"💶 <b>{price_eur:.0f} €</b> · Marktmedian {median_eur:.0f} € "
-        f"(−{discount_pct:.0%}) · Score {verdict.get('score', '?')}/100",
-    ]
+    lines = [f"🕵️ <b>{esc(title[:110])}</b>"]
+    if median_eur is None:
+        # Free-Value-Modus: kein Median, dafür Wertschätzung des LLM
+        est = verdict.get("estimated_value_eur") or 0
+        lines.append(
+            f"🎁 <b>KOSTENLOS</b> · geschätzter Wert ca. <b>{est:.0f} €</b> "
+            f"· Score {verdict.get('score', '?')}/100")
+    else:
+        lines.append(
+            f"💶 <b>{price_eur:.0f} €</b> · Marktmedian {median_eur:.0f} € "
+            f"(−{discount_pct:.0%}) · Score {verdict.get('score', '?')}/100")
     if location:
         lines.append(f"📍 {esc(location)}")
     for reason in (verdict.get("reasons") or [])[:3]:

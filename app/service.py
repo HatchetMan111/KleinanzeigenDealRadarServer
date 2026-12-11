@@ -15,7 +15,8 @@ from pathlib import Path
 import yaml
 
 from .parser import Listing
-from .scoring import JudgeError, is_alarm, judge_listing, match_variant, prefilter
+from .scoring import (JudgeError, is_alarm, judge_listing, match_variant,
+                      prefilter, prefilter_free)
 from .scraper import BlockedError, fetch_search_page_sync
 from .settings import SettingsStore
 from .storage import Store
@@ -30,22 +31,72 @@ def load_searches(path: Path) -> list[dict]:
     return data.get("searches", []) if isinstance(data, dict) else data
 
 
+# Nativer Suchauftrag: verschenkte Sachen mit echtem Wert (>= 40 €).
+# Wird beim ersten Start einmalig angelegt (Meta-Flag) — danach normal über
+# die UI verwaltbar; Löschen in der UI bleibt respektiert (kein Neu-Anlegen).
+NATIVE_FREE_SEARCH = {
+    "name": "🎁 Kostenloses > 40 € (nativ)",
+    "url": "https://www.kleinanzeigen.de/s-zu-verschenken/k0",
+    "enabled": True,
+    "mode": "free_value",
+    "min_value_eur": 40,
+    "poll_minutes": 10,
+    "exclude_keywords": ["defekt", "kaputt", "broken", "nicht funktionsfähig",
+                         "schrott", "nur zum ausschlachten", "zum ausschlachten"],
+    "value_hints": ["sofa", "couch", "sessel", "bett", "schrank", "kommode",
+                    "waschmaschine", "kühlschrank", "gefrierschrank", "spülmaschine",
+                    "trockner", "fernseher", "smart tv", "laptop", "notebook",
+                    "monitor", "fahrrad", "e-bike", "ebike", "klavier", "flügel",
+                    "gitarre", "kamera", "objektiv", "drohne", "playstation",
+                    "xbox", "nintendo", "konsole", "espressomaschine",
+                    "kaffeemaschine", "grill", "trampolin", "snowboard",
+                    "motorrad", "roller", "anhänger", "kinderwagen",
+                    "massagesessel", "bohrmaschine", "staubsauger",
+                    "soundbar", "lautsprecher", "mikrowelle", "backofen"],
+}
+
+
+def ensure_native_searches(store: Store) -> bool:
+    """Create the built-in free-value search exactly once per database."""
+    if store.get_meta("native_free_v1"):
+        return False
+    store.upsert_search(dict(NATIVE_FREE_SEARCH))
+    store.set_meta("native_free_v1", "1")
+    return True
+
+
 def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
                            variant: str | None) -> dict:
     """Full pipeline for ONE new listing. Returns outcome dict."""
-    variants = json.loads(search_row["variants_json"] or "[]")
     exclude = json.loads(search_row["exclude_json"] or "[]")
     threshold = float(search_row["discount_threshold"])
-    median, n = store.variant_median(search_row["id"], variant, exclude_ad_id=listing.ad_id)
+    mode = search_row["mode"] if "mode" in search_row.keys() else "deal"
+    min_value = float(search_row["min_value_eur"]) if "min_value_eur" in search_row.keys() else 40.0
 
-    passed, discount, reason = prefilter(
-        price_eur=listing.price_eur, title=listing.title, median_eur=median,
-        sample_n=n, exclude_keywords=exclude, discount_threshold=threshold)
-    if not passed:
-        store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
-                          median_eur=median, discount_pct=discount, score=None,
-                          verdict={"prefilter": reason})
-        return {"outcome": "rejected", "reason": reason, "discount": discount, "median": median}
+    if mode == "free_value":
+        hints = json.loads(search_row["value_hints_json"] or "[]") \
+            if "value_hints_json" in search_row.keys() else []
+        passed, reason = prefilter_free(
+            price_eur=listing.price_eur, title=listing.title,
+            description=listing.description, exclude_keywords=exclude,
+            value_hints=hints)
+        median, discount = None, None
+        if not passed:
+            store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
+                              median_eur=None, discount_pct=None, score=None,
+                              verdict={"prefilter": reason, "mode": mode})
+            return {"outcome": "rejected", "reason": reason, "discount": None,
+                    "median": None, "mode": mode}
+    else:
+        median, n = store.variant_median(search_row["id"], variant, exclude_ad_id=listing.ad_id)
+        passed, discount, reason = prefilter(
+            price_eur=listing.price_eur, title=listing.title, median_eur=median,
+            sample_n=n, exclude_keywords=exclude, discount_threshold=threshold)
+        if not passed:
+            store.set_verdict(search_row["id"], listing.ad_id, status="rejected",
+                              median_eur=median, discount_pct=discount, score=None,
+                              verdict={"prefilter": reason})
+            return {"outcome": "rejected", "reason": reason, "discount": discount, "median": median}
 
     cfg = SettingsStore().get_all()  # UI settings win over .env
     try:
@@ -54,15 +105,22 @@ def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
             price_eur=listing.price_eur, median_eur=median, discount_pct=discount,
             image_url=listing.image_url,
             model=cfg["openrouter_model"] or None,
-            api_key=cfg["openrouter_api_key"] or None)
+            api_key=cfg["openrouter_api_key"] or None,
+            mode=mode, min_value_eur=min_value)
     except JudgeError as e:
         store.set_verdict(search_row["id"], listing.ad_id, status="seen",
                           median_eur=median, discount_pct=discount, score=None,
                           verdict={"judge_error": str(e)})
         return {"outcome": "judge_error", "reason": str(e), "discount": discount, "median": median}
 
+    if mode == "free_value":
+        est = float(verdict.get("estimated_value_eur") or 0)
+        discount = 1.0 - ((listing.price_eur or 0.0) / est) if est > 0 else None
+
     from .notify import send_telegram
-    alarm = is_alarm(verdict=verdict, discount_pct=discount, discount_threshold=threshold)
+    alarm = is_alarm(verdict=verdict, discount_pct=discount,
+                     discount_threshold=threshold, mode=mode,
+                     min_value_eur=min_value)
     notified = False
     if alarm and not os.environ.get("DEALRADAR_EVAL_NO_NOTIFY"):
         notified = send_telegram(
@@ -106,6 +164,7 @@ def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
 
 
 def run_once(store: Store, searches_cfg: list[dict], profile_dir: str | None) -> list[dict]:
+    ensure_native_searches(store)  # nativer "Kostenloses > 40 €"-Suchauftrag (einmalig)
     # searches.yaml only seeds an EMPTY database — afterwards the Web-UI is
     # the source of truth, so UI edits are never overwritten by the file.
     if searches_cfg and not store.searches(enabled_only=False):

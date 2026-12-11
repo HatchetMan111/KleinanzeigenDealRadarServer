@@ -59,6 +59,9 @@ def _search_public(row) -> dict:
         "variants": json.loads(row["variants_json"] or "[]"),
         "exclude_keywords": json.loads(row["exclude_json"] or "[]"),
         "discount_threshold": row["discount_threshold"],
+        "mode": row["mode"] if "mode" in row.keys() else "deal",
+        "min_value_eur": row["min_value_eur"] if "min_value_eur" in row.keys() else 40,
+        "value_hints": json.loads(row["value_hints_json"] or "[]") if "value_hints_json" in row.keys() else [],
         "poll_minutes": row["poll_minutes"],
         "seeded": bool(row["seeded"]), "last_poll": row["last_poll"],
         "listings_count": int(store.db.execute(
@@ -115,7 +118,13 @@ async def api_upsert_search(req: Request):
     exclude = body.get("exclude_keywords") or []
     if isinstance(exclude, str):
         exclude = [k.strip() for k in exclude.replace(";", ",").split(",") if k.strip()]
+    hints = body.get("value_hints") or []
+    if isinstance(hints, str):
+        hints = [k.strip() for k in hints.replace(";", ",").split(",") if k.strip()]
     cfg = {
+        "mode": body.get("mode", "deal"),
+        "min_value_eur": float(body.get("min_value_eur", 40) or 40),
+        "value_hints": hints,
         "name": str(body.get("name", "")).strip(),
         "url": str(body.get("url", "")).strip(),
         "enabled": body.get("enabled", True),
@@ -262,7 +271,7 @@ header .spacer{flex:1}
 main{max-width:1200px;margin:0 auto;padding:1rem 1.2rem 2rem}
 section{border:1px solid var(--border);border-radius:8px;padding:1rem;margin:1rem 0;background:var(--card)}
 label{display:block;margin:.5rem 0 .15rem;font-weight:600}
-input,textarea{width:100%;max-width:640px;padding:.4rem;border:1px solid var(--border);
+input,textarea,select{width:100%;max-width:640px;padding:.4rem;border:1px solid var(--border);
   border-radius:6px;background:var(--input);color:var(--fg)}
 button{margin:.2rem;padding:.4rem .8rem;cursor:pointer;border:1px solid var(--border);
   border-radius:6px;background:var(--input);color:var(--fg)}
@@ -442,6 +451,13 @@ Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die
 <section><h2>➕ Neuer Suchauftrag / bearbeiten</h2>
 <label>Name</label><input id="q-name" placeholder="z. B. ROG Ally">
 <label>Kleinanzeigen-Such-URL</label><input id="q-url" placeholder="https://www.kleinanzeigen.de/s-suche/rog-ally/k0">
+<label>Modus</label>
+<select id="q-mode">
+<option value="deal">🎯 Deal-Modus — Preis vs. Marktmedian (unterhändlerbar)</option>
+<option value="free_value">🎁 Nur Kostenloses — Alarm ab Mindestwert (Default 40 €)</option>
+</select>
+<label>Mindestwert in € (nur Modus „Nur Kostenloses“)</label><input id="q-minvalue" type="number" value="40" min="0">
+<label>Wert-Hinweise, nur für Kostenlos-Modus (Komma-getrennt: sofa, fahrrad, waschmaschine, …)</label><input id="q-hints" placeholder="sofa, fahrrad, waschmaschine, klavier">
 <label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
 <label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
 <label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
@@ -470,6 +486,10 @@ async function loadSearches() {
     '<b style="font-size:1.05em">' + escapeHtml(s.name) + '</b> ' +
     (s.enabled ? '🟢 aktiv' : '⚪ pausiert') +
     '<br><span class="hint">🔗 <a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener">' + escapeHtml(s.url) + '</a></span>' +
+    '<br>' + (s.mode === 'free_value'
+      ? '🎁 <b>Nur Kostenloses</b> — Alarm ab Wert ca. <b>' + (s.min_value_eur ?? 40) + ' €</b>'
+        + ((s.value_hints||[]).length ? ' · Wert-Hinweise: <i>' + escapeHtml(s.value_hints.join(', ')) + '</i>' : '')
+      : '🎯 <b>Deal-Modus</b> — Preis vs. Marktmedian') +
     '<br>🏷️ Varianten: ' + variants +
     '<br>🚫 Ausschluss: ' + exclude +
     '<br><small>🎯 Deal-Schwelle: −' + Math.round(s.discount_threshold*100) + '% unter Varianten-Median' +
@@ -488,6 +508,9 @@ async function saveSearch() {
   const body = {name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
     poll_minutes: document.getElementById('q-poll').value,
     discount_threshold: (document.getElementById('q-discount').value || 25) / 100,
+    mode: document.getElementById('q-mode').value,
+    min_value_eur: document.getElementById('q-minvalue').value,
+    value_hints: document.getElementById('q-hints').value,
     exclude_keywords: document.getElementById('q-exclude').value,
     variants: document.getElementById('q-variants').value};
   const r = await (await fetch('/api/searches', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
@@ -500,6 +523,9 @@ function editSearch(id) {
   document.getElementById('q-url').value = s.url;
   document.getElementById('q-poll').value = s.poll_minutes;
   document.getElementById('q-discount').value = Math.round(s.discount_threshold * 100);
+  document.getElementById('q-mode').value = s.mode || 'deal';
+  document.getElementById('q-minvalue').value = s.min_value_eur ?? 40;
+  document.getElementById('q-hints').value = (s.value_hints||[]).join(', ');
   document.getElementById('q-exclude').value = (s.exclude_keywords||[]).join(', ');
   document.getElementById('q-variants').value = (s.variants||[]).map(v => v.name + ': ' + (v.keywords||[]).join(', ')).join('\\n');
   window.scrollTo({top: 0, behavior: 'smooth'});
