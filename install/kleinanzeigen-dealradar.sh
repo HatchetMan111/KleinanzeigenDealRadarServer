@@ -62,14 +62,26 @@ fi
 INNER_PATH="$SRC_DIR/install/kleinanzeigen-dealradar-inner.sh"
 [ -f "$INNER_PATH" ] || { echo "✗ Inner-Installer fehlt: $INNER_PATH" >&2; exit 1; }
 
+CT_EXISTS=0
 if [ -z "$CT_ID" ]; then
-  CT_ID="$(pct list | awk 'NR>1 {print $1}' | sort -n | tail -1)"
-  CT_ID=$((CT_ID + 1))
+  # Resume: vorhandenen DealRadar-CT wiederverwenden statt einen zweiten zu erstellen
+  CT_ID="$(pct list 2>/dev/null | awk '$4=="kleinanzeigen-dealradar" {print $1; exit}')"
+  if [ -n "$CT_ID" ]; then
+    CT_EXISTS=1
+    echo "ℹ Vorhandener CT $CT_ID (kleinanzeigen-dealradar) gefunden — wird wiederverwendet (Resume)"
+  else
+    CT_ID="$(pct list | awk 'NR>1 {print $1}' | sort -n | tail -1)"
+    CT_ID=$((CT_ID + 1))
+  fi
+fi
+if [ "$CT_EXISTS" = 0 ] && pct status "$CT_ID" >/dev/null 2>&1; then
+  HN="$(pct config "$CT_ID" 2>/dev/null | awk '/^hostname:/ {print $2}')"
+  [ "$HN" = "kleinanzeigen-dealradar" ] || { echo "✗ CT $CT_ID existiert bereits (hostname: ${HN:-?}) — andere --id wählen" >&2; exit 1; }
+  CT_EXISTS=1
+  echo "ℹ CT $CT_ID existiert bereits (kleinanzeigen-dealradar) — wird wiederverwendet (Resume)"
 fi
 [ -z "$CT_STORAGE" ] && CT_STORAGE="local-lvm"
 pvesm status "$CT_STORAGE" >/dev/null 2>&1 || CT_STORAGE="local"
-
-echo "ℹ Erstelle LXC $CT_ID (RAM ${CT_MEMORY}M, ${CT_CORES} Cores, ${CT_DISK}G auf $CT_STORAGE)"
 
 # Template-ID aus pveam-Liste greppen (NICHT per Spaltennummer: $1=VolID, $2=Größe!)
 pick_template() {
@@ -88,14 +100,25 @@ pick_template() {
   [ -n "$ref" ] || { echo "✗ Kein Debian-Template gefunden (pveam download local …)" >&2; exit 1; }
   echo "local:$ref"
 }
-TEMPLATE="$(pick_template)"
+if [ "$CT_EXISTS" = 0 ]; then
+  echo "ℹ Erstelle LXC $CT_ID (RAM ${CT_MEMORY}M, ${CT_CORES} Cores, ${CT_DISK}G auf $CT_STORAGE)"
+  TEMPLATE="$(pick_template)"
+  pct create "$CT_ID" "$TEMPLATE" \
+    --hostname kleinanzeigen-dealradar \
+    --cores "$CT_CORES" --memory "$CT_MEMORY" --swap 512 \
+    --rootfs "${CT_STORAGE}:${CT_DISK}" \
+    --net0 name=eth0,bridge=vmbr0,ip=dhcp \
+    --unprivileged 1 --tags "dealradar"
+fi
 
-pct create "$CT_ID" "$TEMPLATE" \
-  --hostname kleinanzeigen-dealradar \
-  --cores "$CT_CORES" --memory "$CT_MEMORY" --swap 512 \
-  --rootfs "${CT_STORAGE}:${CT_DISK}" \
-  --net0 name=eth0,bridge=vmbr0,ip=dhcp \
-  --unprivileged 1 --tags "dealradar"
+# WICHTIG: pct push/exec geht nur auf einen LAUFENDEN CT — erst starten und warten
+pct start "$CT_ID" >/dev/null 2>&1 || true
+echo "ℹ Warte, bis CT $CT_ID bereit ist …"
+for _ in $(seq 1 30); do
+  pct exec "$CT_ID" -- true >/dev/null 2>&1 && break
+  sleep 2
+done
+pct exec "$CT_ID" -- true >/dev/null 2>&1 || { echo "✗ CT $CT_ID startet nicht (pct status prüfen)" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"
 tar -czf "$STAGE/app.tar.gz" -C "$SRC_DIR" \
@@ -106,7 +129,6 @@ pct exec "$CT_ID" -- mkdir -p /root/dealradar-src >/dev/null
 pct exec "$CT_ID" -- tar -xzf /root/dealradar-app.tar.gz -C /root/dealradar-src >/dev/null
 pct push "$CT_ID" "$INNER_PATH" /root/dealradar-inner.sh --perms 0700 >/dev/null
 
-pct start "$CT_ID" || true
 pct exec "$CT_ID" -- env APP_PORT="$APP_PORT" bash /root/dealradar-inner.sh
 
 IP="$(pct exec "$CT_ID" -- hostname -I 2>/dev/null | awk '{print $1}')"
