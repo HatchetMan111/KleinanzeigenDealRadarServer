@@ -42,6 +42,7 @@ NATIVE_FREE_SEARCH = {
     "mode": "free_value",
     "min_value_eur": 40,
     "poll_minutes": 10,
+    "price_drop_pct": 0.15,
     "exclude_keywords": ["defekt", "kaputt", "broken", "nicht funktionsfähig",
                          "schrott", "nur zum ausschlachten", "zum ausschlachten"],
     "value_hints": list(DEFAULT_FREE_VALUE_HINTS),
@@ -88,6 +89,13 @@ def slugify_keywords(keywords: str) -> str:
     text = text.encode("ascii", "ignore").decode()
     parts = re.findall(r"[a-z0-9]+", text.lower())
     return "-".join(parts)[:80]
+
+
+def _clamp_float(value, default: float, lo: float, hi: float) -> float:
+    try:
+        return max(lo, min(float(value), hi))
+    except (TypeError, ValueError):
+        return default
 
 
 def sanitize_search_proposal(raw: dict) -> dict:
@@ -143,6 +151,7 @@ def sanitize_search_proposal(raw: dict) -> dict:
             + DEFAULT_FREE_VALUE_HINTS))[:80]
             if mode == "free_value" else []),
         "discount_threshold": max(0.05, min(threshold, 0.9)),
+        "price_drop_pct": _clamp_float(raw.get("price_drop_pct"), 0.15, 0.0, 0.9),
         "poll_minutes": max(5, poll),
     }
 
@@ -292,7 +301,8 @@ def propose_search_from_text(text: str, settings: dict) -> dict:
 
 
 def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
-                           variant: str | None) -> dict:
+                           variant: str | None,
+                           price_drop_from: float | None = None) -> dict:
     """Full pipeline for ONE new listing. Returns outcome dict."""
     exclude = json.loads(search_row["exclude_json"] or "[]")
     threshold = float(search_row["discount_threshold"])
@@ -362,6 +372,8 @@ def judge_and_maybe_notify(store: Store, search_row, listing: Listing,
                           verdict={"judge_error": str(e)})
         return {"outcome": "judge_error", "reason": str(e), "discount": discount, "median": median}
 
+    if price_drop_from:
+        verdict["price_drop_from"] = price_drop_from
     if mode == "free_value":
         est = float(verdict.get("estimated_value_eur") or 0)
         discount = 1.0 - ((listing.price_eur or 0.0) / est) if est > 0 else None
@@ -420,8 +432,23 @@ def poll_search(store: Store, search_row, profile_dir: str | None) -> dict:
         if not listing.ad_id:
             continue
         variant = match_variant(listing.title, variants)
+        old_price = store.get_listing_price(search_row["id"], listing.ad_id)
         is_new = store.record_listing(search_row["id"], listing, variant)
         if not is_new:
+            # Preis-Drop-Alarm: erneut durch die volle Pipeline (inkl. KI),
+            # sobald der Preis um >= Schwelle (und >= 5 EUR) gefallen ist.
+            drop_threshold = float(search_row["price_drop_pct"]) \
+                if "price_drop_pct" in search_row.keys() else 0.15
+            if (drop_threshold > 0 and old_price and listing.price_eur is not None
+                    and listing.price_eur < old_price
+                    and (old_price - listing.price_eur) / old_price >= drop_threshold
+                    and old_price - listing.price_eur >= 5):
+                outcome = judge_and_maybe_notify(
+                    store, search_row, listing, variant,
+                    price_drop_from=old_price)
+                judged += 1
+                alarms += 1 if outcome["outcome"] == "alarmed" else 0
+                time.sleep(random.uniform(1.0, 2.5))
             continue
         new_count += 1
         if seeding:

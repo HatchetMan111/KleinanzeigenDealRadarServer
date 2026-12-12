@@ -65,6 +65,7 @@ def _search_public(row) -> dict:
         "fulfillment": row["fulfillment"] if "fulfillment" in row.keys() else "any",
         "home_plz": row["home_plz"] if "home_plz" in row.keys() else "",
         "radius_km": row["radius_km"] if "radius_km" in row.keys() else 25,
+        "price_drop_pct": row["price_drop_pct"] if "price_drop_pct" in row.keys() else 0.15,
         "poll_minutes": row["poll_minutes"],
         "seeded": bool(row["seeded"]), "last_poll": row["last_poll"],
         "listings_count": int(store.db.execute(
@@ -160,6 +161,7 @@ async def api_upsert_search(req: Request):
         "fulfillment": body.get("fulfillment", "any"),
         "home_plz": str(body.get("home_plz", "") or "").strip(),
         "radius_km": int(body.get("radius_km", 25) or 25),
+        "price_drop_pct": float(body.get("price_drop_pct", 0.15) if body.get("price_drop_pct") is not None else 0.15),
         "name": str(body.get("name", "")).strip(),
         "url": str(body.get("url", "")).strip(),
         "enabled": body.get("enabled", True),
@@ -703,6 +705,7 @@ Keys &amp; Telegram stehen unter <a href="/einstellungen">Einstellungen</a>, die
 <p class="hint">Der Umkreis wird direkt in der Kleinanzeigen-Suche angewendet (locationStr + Radius) — die Treffer kommen also schon lokal gefiltert zurück. „Nur Versand“ filtert auf Inserate mit „Versand möglich“.</p>
 <label>Poll-Intervall (Minuten, mind. 5)</label><input id="q-poll" type="number" value="10" min="5">
 <label>Deal-Schwelle: % unter Varianten-Median (z. B. 25)</label><input id="q-discount" type="number" value="25" min="1" max="90">
+<label>📉 Preis-Drop-Alarm ab % Preissenkung (0 = aus, Default 15)</label><input id="q-drop" type="number" value="15" min="0" max="90">
 <label>Ausschluss-Wörter (Komma-getrennt, z. B. defekt, kaputt)</label><input id="q-exclude" placeholder="defekt, kaputt, ersatzteil">
 <label>Modell-Varianten — eine Zeile je Variante: <code>name: keyword1, keyword2</code></label>
 <textarea id="q-variants" rows="4" placeholder="ally-x: ally x, xbox ally x&#10;z1: z1"></textarea>
@@ -742,6 +745,7 @@ async function loadSearches(highlightId) {
     '<br>🏷️ Varianten: ' + variants +
     '<br>🚫 Ausschluss: ' + exclude +
     '<br><small>🎯 Deal-Schwelle: −' + Math.round(s.discount_threshold*100) + '% unter Varianten-Median' +
+    (s.price_drop_pct ? ' · 📉 Drop-Alarm ab ' + Math.round(s.price_drop_pct*100) + '%' : '') +
     ' · ⏱️ alle ' + s.poll_minutes + ' min' +
     ' · 📋 ' + (s.listings_count ?? '?') + ' Inserate' +
     ' · ' + (s.seeded ? '🌱 Markt geseedet' : '🌱 noch nicht geseedet') +
@@ -766,6 +770,7 @@ async function saveSearch() {
   const body = {name: document.getElementById('q-name').value, url: document.getElementById('q-url').value,
     poll_minutes: document.getElementById('q-poll').value,
     discount_threshold: (document.getElementById('q-discount').value || 25) / 100,
+    price_drop_pct: (document.getElementById('q-drop').value || 0) / 100,
     mode: document.getElementById('q-mode').value,
     min_value_eur: document.getElementById('q-minvalue').value,
     value_hints: document.getElementById('q-hints').value,
@@ -829,6 +834,7 @@ function editSearch(id) {
   document.getElementById('q-url').value = s.url;
   document.getElementById('q-poll').value = s.poll_minutes;
   document.getElementById('q-discount').value = Math.round(s.discount_threshold * 100);
+  document.getElementById('q-drop').value = Math.round((s.price_drop_pct ?? 0.15) * 100);
   document.getElementById('q-mode').value = s.mode || 'deal';
   document.getElementById('q-minvalue').value = s.min_value_eur ?? 40;
   document.getElementById('q-hints').value = (s.value_hints||[]).join(', ');

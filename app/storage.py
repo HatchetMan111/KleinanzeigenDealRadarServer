@@ -36,6 +36,7 @@ class Store:
                 min_value_eur REAL NOT NULL DEFAULT 40,
                 value_hints_json TEXT NOT NULL DEFAULT '[]',
                 fulfillment TEXT NOT NULL DEFAULT 'any',
+                price_drop_pct REAL NOT NULL DEFAULT 0.15,
                 home_plz TEXT NOT NULL DEFAULT '',
                 radius_km INTEGER NOT NULL DEFAULT 25,
                 seeded INTEGER NOT NULL DEFAULT 0,
@@ -72,6 +73,7 @@ class Store:
             "ALTER TABLE searches ADD COLUMN min_value_eur REAL NOT NULL DEFAULT 40",
             "ALTER TABLE searches ADD COLUMN value_hints_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE searches ADD COLUMN fulfillment TEXT NOT NULL DEFAULT 'any'",
+            "ALTER TABLE searches ADD COLUMN price_drop_pct REAL NOT NULL DEFAULT 0.15",
             "ALTER TABLE searches ADD COLUMN home_plz TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE searches ADD COLUMN radius_km INTEGER NOT NULL DEFAULT 25",
             "ALTER TABLE listings ADD COLUMN shipping INTEGER NOT NULL DEFAULT 0",
@@ -104,8 +106,8 @@ class Store:
         self.db.execute(
             """INSERT INTO searches (name,url,enabled,variants_json,exclude_json,
                    discount_threshold,poll_minutes,mode,min_value_eur,value_hints_json,
-                   fulfillment,home_plz,radius_km)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   fulfillment,home_plz,radius_km,price_drop_pct)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(name) DO UPDATE SET url=excluded.url,
                    enabled=excluded.enabled, variants_json=excluded.variants_json,
                    exclude_json=excluded.exclude_json,
@@ -114,7 +116,7 @@ class Store:
                    mode=excluded.mode, min_value_eur=excluded.min_value_eur,
                    value_hints_json=excluded.value_hints_json,
                    fulfillment=excluded.fulfillment, home_plz=excluded.home_plz,
-                   radius_km=excluded.radius_km""",
+                   radius_km=excluded.radius_km, price_drop_pct=excluded.price_drop_pct""",
             (
                 cfg["name"], cfg["url"], 1 if cfg.get("enabled", True) else 0,
                 json.dumps(cfg.get("variants", []), ensure_ascii=False),
@@ -127,6 +129,7 @@ class Store:
                 cfg.get("fulfillment", "any") if cfg.get("fulfillment") in ("any", "shipping", "local") else "any",
                 str(cfg.get("home_plz", "") or "").strip(),
                 int(cfg.get("radius_km", 25) or 25),
+                float(cfg.get("price_drop_pct", 0.15) if cfg.get("price_drop_pct") is not None else 0.15),
             ),
         )
         self.db.commit()
@@ -158,6 +161,13 @@ class Store:
         self.db.commit()
 
     # -- listings ---------------------------------------------------------
+    def get_listing_price(self, search_id: int, ad_id: str) -> float | None:
+        row = self.db.execute(
+            "SELECT price_eur FROM listings WHERE search_id=? AND ad_id=?",
+            (search_id, ad_id),
+        ).fetchone()
+        return row[0] if row else None
+
     def record_listing(self, search_id: int, l: Listing, variant: str | None) -> bool:
         """Returns True if this ad_id is new for this search (dedup key)."""
         row = self.db.execute(

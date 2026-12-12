@@ -54,6 +54,10 @@ def format_caption(*, title, url, price_eur, median_eur, discount_pct,
         lines.append(
             f"💶 <b>{price_eur:.0f} €</b> · Marktmedian {median_eur:.0f} € "
             f"(−{discount_pct:.0%}) · Score {verdict.get('score', '?')}/100")
+    drop_from = verdict.get("price_drop_from") or 0
+    if drop_from and price_eur is not None and drop_from > price_eur:
+        lines.append(f"📉 Preis gesenkt: {drop_from:.0f} € → {price_eur:.0f} € "
+                     f"(−{(drop_from - price_eur) / drop_from:.0%})")
     if location:
         lines.append(f"📍 {esc(location)}")
     for reason in (verdict.get("reasons") or [])[:3]:
